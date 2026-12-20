@@ -111,4 +111,47 @@ for (const [name, angle] of [['up', -Math.PI / 2], ['side', 0], ['down', Math.PI
   assert.ok(angOff(hit.angle, Math.PI / 2) < 0.45, 'court line pulled the angle to ' + hit.angle.toFixed(2));
 }
 
+// Hanging paddle with its face toward the camera: wide face, coloured edge, pointing down.
+{
+  const rgba = new Uint8Array(W * H * 4);
+  for (let i = 0; i < W * H; i++) { rgba[i * 4] = 30; rgba[i * 4 + 1] = 30; rgba[i * 4 + 2] = 30; rgba[i * 4 + 3] = 255; }
+  const ang = Math.PI / 2, len = 72, wid = 28;
+  const dx = Math.cos(ang), dy = Math.sin(ang), nx = -dy, ny = dx;
+  for (let r = 8; r < len; r++) for (let k = -wid / 2; k <= wid / 2; k++) {
+    const x = Math.round(hx + dx * r + nx * k), y = Math.round(hy + dy * r + ny * k);
+    if (x < 0 || y < 0 || x >= W || y >= H) continue;
+    const edge = Math.abs(k) > wid / 2 - 3;
+    const i = (y * W + x) * 4;
+    rgba[i] = edge ? 220 : 104; rgba[i + 1] = edge ? 100 : 102; rgba[i + 2] = edge ? 155 : 108;
+  }
+  const gray = P.toGray(rgba, W * H);
+  const hit = P.findFrame(gray, W, H, { hx, hy, torso: 70, rgba, ex: hx, ey: hy - 36 });
+  assert.ok(hit.found, 'hanging face-on paddle should be found, conf=' + hit.conf);
+  assert.ok(hit.open > 0.6, 'hanging face-on paddle should read as open, got ' + hit.open);
+  const pose = P.poseFromMeasure(hit, handPose([0, -1, 0], [1, 0, 0]), 0.005);
+  assert.ok(pose.shaft[1] < -0.75, 'hanging shaft should point down, got ' + pose.shaft.map(v => v.toFixed(2)));
+  assert.ok(pose.face[2] > 0.75, 'face toward the camera should stay open, face=' + pose.face.map(v => v.toFixed(2)));
+}
+
+// A thin hanging edge should not be drawn face-on just because the palm points at the camera.
+{
+  const rgba = new Uint8Array(W * H * 4);
+  for (let i = 0; i < W * H; i++) { rgba[i * 4] = 30; rgba[i * 4 + 1] = 30; rgba[i * 4 + 2] = 30; rgba[i * 4 + 3] = 255; }
+  const ang = Math.PI / 2, len = 78, wid = 12;
+  const dx = Math.cos(ang), dy = Math.sin(ang), nx = -dy, ny = dx;
+  for (let r = 8; r < len; r++) for (let k = -wid / 2; k <= wid / 2; k++) {
+    const x = Math.round(hx + dx * r + nx * k), y = Math.round(hy + dy * r + ny * k);
+    if (x < 0 || y < 0 || x >= W || y >= H) continue;
+    const i = (y * W + x) * 4;
+    rgba[i] = 220; rgba[i + 1] = 100; rgba[i + 2] = 155;
+  }
+  const gray = P.toGray(rgba, W * H);
+  const hit = P.findFrame(gray, W, H, { hx, hy, torso: 70, rgba, ex: hx, ey: hy - 36 });
+  if (hit.found) {
+    assert.ok(hit.open < 0.45, 'edge-on hanging paddle should read as thin, got ' + hit.open);
+    const pose = P.poseFromMeasure(hit, handPose([0, -1, 0], [0, 0, 1]), 0.005);
+    assert.ok(Math.abs(pose.face[2]) < 0.55, 'edge-on face should not point at the camera, face=' + pose.face.map(v => v.toFixed(2)));
+  }
+}
+
 console.log('paddle-pose.test.js passed');

@@ -85,7 +85,8 @@ three.js, the fonts, and the human mesh are bundled with the page.
 - The paddle shaft is measured only when the video shows a clear paddle near the hand. Otherwise
   the paddle follows the hand and forearm, and the page says so.
 - A single camera cannot fully separate paddle depth from face angle. Depth comes from apparent
-  length, signed by the forearm. Face open or closed uses the palm when the face is edge-on.
+  length, signed by the forearm. A wide outline with the face colour inside the edge means the
+  face is toward the camera. The palm is used only when the outline is thin or unclear.
   The overlay draws the detected paddle so the picture cue can be compared with the 3D pose.
 - Court lines are used only when several long lines are found. Many phone clips do not show
   enough of the court, so the player is placed from the feet in the picture.
@@ -103,8 +104,8 @@ three.js, the fonts, and the human mesh are bundled with the page.
 
 - Body joints come from MediaPipe Pose.
 - The paddle shaft is measured from the picture when the finder is confident, and taken from the
-  hand and forearm on other frames. Face tilt still uses the palm, because one camera does not
-  show which way an edge-on face is rolled.
+  hand and forearm on other frames. When the outline is wide, the face is drawn toward the
+  camera. Face tilt uses the palm only when the outline is thin or unclear.
 - Court position comes from the feet in the picture. Court lines are a supporting check, not a
   full court calibration.
 - The 3D body is the tracked joints driving a rigged mesh. Depth still comes from one camera.
