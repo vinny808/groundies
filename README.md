@@ -69,11 +69,13 @@ three.js, the fonts, and the human mesh are bundled with the page.
   checked in Node and in a headless browser against the rendered 3D orientation.
 - The skinned human is turned to the tracked shoulders and the mesh wrist is driven to the
   tracked wrist, so the paddle grip can sit in the visible hand.
-- A public-domain pickleball clip was decoded offline into still frames. On frames where the
-  paddle hangs down or swings up and to the side, the detected cue follows the visible paddle
-  and the 3D paddle, seen from the video camera, points the same way. Some motion-blurred
-  frames still pick the wrong direction. The clip has a second person in view, and a fresh
-  pose pass can lock onto that person. No real-person video is stored in the repo.
+- A public-domain pickleball clip was decoded offline into still frames. Frames 010, 018, and
+  022 show a hanging paddle: the yellow cue runs along the visible paddle, and the 3D paddle
+  from the video camera hangs the same way. Frame 012 is motion-blurred; the cue and the 3D
+  paddle both point up and outward. Face angle on these frames is only approximate. The clip
+  has a second person. A cold pose pass can lock onto the background player, so the app also
+  checks side crops and prefers the larger person, then the person nearer the centre or the
+  previous frame. No real-person video is stored in the repo.
 
 ## Known limits
 
@@ -91,8 +93,11 @@ three.js, the fonts, and the human mesh are bundled with the page.
 - Stroke names (drive, dink, volley) are guessed from hand speed and are inconsistent.
 - Angle sizes have not been compared against any reference measurement.
 - The human mesh is a generic adult body driven by the tracked joints. It is not a scan of
-  the person in the video. The clothes are a simple shirt, shorts, socks, and shoes. The
-  shorts are low-poly and can look stiff, and the shoes are plain.
+  the person in the video. The clothes are a simple shirt, shorts, socks, and court shoes.
+  The face is a plain MakeHuman face, and the shoes are low-poly.
+- MediaPipe Pose returns one person. The crop check prefers the larger, nearer player. It
+  does not identify the paddle holder before the body is tracked, and two similar-sized
+  players can still be confused.
 
 ## What is measured and what is estimated
 

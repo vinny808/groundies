@@ -125,6 +125,7 @@
       const tx = place.x, tz = place.z;
       cam.position.set(tx + Math.sin(yaw) * cp * d, 1.05 + Math.sin(pitch) * d, tz + Math.cos(yaw) * cp * d);
       cam.up.set(0, 1, 0); cam.lookAt(tx, 0.95, tz);
+      renderer.render(scene, cam);
     }
     function resize(w, h) { renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }
     function setTrail(points, colors, floorY) {
@@ -242,7 +243,12 @@
     }
     loadHuman();
 
-    function aim(bone, child, target) {
+    function setWorldQuaternion(bone, worldQ) {
+      const parentQ = new THREE.Quaternion();
+      if (bone.parent) bone.parent.getWorldQuaternion(parentQ);
+      bone.quaternion.copy(parentQ.invert()).multiply(worldQ);
+    }
+    function aim(bone, child, target, twist) {
       if (!bone || !child || !target) return;
       body.updateMatrixWorld(true);
       const parentQ = new THREE.Quaternion();
@@ -252,11 +258,27 @@
       if (desired.lengthSq() < 1e-8) return;
       desired.normalize();
       // Bring the world direction into the bone's parent space, then swing the bind child offset onto it.
-      desired.applyQuaternion(parentQ.clone().invert());
+      const desiredLocal = desired.clone().applyQuaternion(parentQ.clone().invert());
       const bindDir = child.position.clone();
       if (bindDir.lengthSq() < 1e-10) return;
       bindDir.normalize();
-      bone.quaternion.setFromUnitVectors(bindDir, desired);
+      bone.quaternion.setFromUnitVectors(bindDir, desiredLocal);
+      // Shortest-arc aiming leaves the roll free. Lock local +Z to the body facing so the
+      // chest, knees, and head do not spin to the side or turn around.
+      if (twist && twist.lengthSq() > 1e-8) {
+        body.updateMatrixWorld(true);
+        const axis = desired;
+        const worldQ = bone.getWorldQuaternion(new THREE.Quaternion());
+        const z = new THREE.Vector3(0, 0, 1).applyQuaternion(worldQ);
+        const zProj = z.addScaledVector(axis, -z.dot(axis));
+        const tProj = twist.clone().addScaledVector(axis, -twist.dot(axis));
+        if (zProj.lengthSq() > 1e-6 && tProj.lengthSq() > 1e-6) {
+          zProj.normalize(); tProj.normalize();
+          const ang = Math.atan2(new THREE.Vector3().crossVectors(zProj, tProj).dot(axis), Math.max(-1, Math.min(1, zProj.dot(tProj))));
+          worldQ.premultiply(new THREE.Quaternion().setFromAxisAngle(axis, ang));
+          setWorldQuaternion(bone, worldQ);
+        }
+      }
       body.updateMatrixWorld(true);
     }
 
@@ -282,10 +304,11 @@
       const cosA = Math.max(-1, Math.min(1, (lab * lab + dist * dist - lcb * lcb) / (2 * lab * dist)));
       const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
       const elbowPos = a.clone().addScaledVector(dir, cosA * lab).addScaledVector(pole, sinA * lab);
-      aim(bones['upperarm01.' + side], bones['upperarm02.' + side], elbowPos);
-      aim(bones['upperarm02.' + side], bones['lowerarm01.' + side], elbowPos);
-      aim(bones['lowerarm01.' + side], bones['lowerarm02.' + side], wristTarget);
-      aim(bones['lowerarm02.' + side], bones['wrist.' + side], wristTarget);
+      const twist = wristTarget.clone().sub(a);
+      aim(bones['upperarm01.' + side], bones['upperarm02.' + side], elbowPos, twist);
+      aim(bones['upperarm02.' + side], bones['lowerarm01.' + side], elbowPos, twist);
+      aim(bones['lowerarm01.' + side], bones['lowerarm02.' + side], wristTarget, twist);
+      aim(bones['lowerarm02.' + side], bones['wrist.' + side], wristTarget, twist);
     }
     function poseHuman(G) {
       if (!ready || !bind.arm) return;
@@ -297,9 +320,13 @@
       const hip = new THREE.Vector3().addVectors(G(23), G(24)).multiplyScalar(0.5);
       const sh = new THREE.Vector3().addVectors(G(11), G(12)).multiplyScalar(0.5);
       const head = new THREE.Vector3().addVectors(G(7), G(8)).multiplyScalar(0.5);
-      const tracked = hip.distanceTo(sh) || 0.5;
-      const bindTorso = (bind.pos.spine01 && bind.pos.root) ? Math.abs(bind.pos.spine01.y - bind.pos.root.y) : 0.38;
-      const s = tracked / Math.max(0.2, bindTorso);
+      // Scale to the tracked legs. Matching the torso made the legs too long, so a standing
+      // player was drawn with the knees pushed past the tracked knees and the feet folded under.
+      const bindLeg = (bind.pos['upperleg01.L'] && bind.pos['foot.L'] && bind.pos['upperleg01.R'] && bind.pos['foot.R'])
+        ? (bind.pos['upperleg01.L'].distanceTo(bind.pos['foot.L']) + bind.pos['upperleg01.R'].distanceTo(bind.pos['foot.R'])) / 2
+        : 0.79;
+      const trackedLeg = (G(23).distanceTo(G(27)) + G(24).distanceTo(G(28))) / 2;
+      const s = Math.max(0.55, Math.min(1.45, (trackedLeg || 0.75) / Math.max(0.3, bindLeg)));
       arm.scale.setScalar(s);
 
       // Match the mesh facing to the tracked shoulders. Bind right-shoulder is on -X, and the
@@ -322,25 +349,80 @@
       const rootNow = worldOf(bind.root);
       arm.position.set(hip.x - rootNow.x, hip.y - rootNow.y, hip.z - rootNow.z);
       body.updateMatrixWorld(true);
-      if (bind.meshes) for (const mesh of bind.meshes) mesh.bind(bind.skeleton);
+      // Keep the bind pose as the skinning reference. Rebinding after the armature turns
+      // makes the mesh ignore the posed bones.
 
-      const chain = (names, targets) => {
-        for (let i = 0; i < names.length - 1; i++) aim(bones[names[i]], bones[names[i + 1]], targets[i + 1] || targets[targets.length - 1]);
-      };
-      chain(['spine05', 'spine04', 'spine03', 'spine02', 'spine01'], [hip, sh.clone().lerp(hip, 0.75), sh.clone().lerp(hip, 0.55), sh.clone().lerp(hip, 0.35), sh.clone().lerp(hip, 0.15), sh]);
-      aim(bones.neck01, bones.neck02, head.clone().lerp(sh, 0.35));
-      aim(bones.neck02, bones.neck03, head.clone().lerp(sh, 0.15));
-      aim(bones.neck03, bones.head, head);
+      const faceHint = forward;
+      const spine = ['spine05', 'spine04', 'spine03', 'spine02', 'spine01'];
+      for (let i = 0; i < spine.length; i++) {
+        const child = i < spine.length - 1 ? bones[spine[i + 1]] : bones.neck01;
+        const target = i < spine.length - 1 ? hip.clone().lerp(sh, (i + 1) / spine.length) : sh.clone().lerp(head, 0.2);
+        aim(bones[spine[i]], child, target, faceHint);
+      }
+      aim(bones.neck01, bones.neck02, head, faceHint);
+      aim(bones.neck02, bones.neck03, head, faceHint);
+      aim(bones.neck03, bones.head, head, faceHint);
+      // Point the face at the tracked nose. Aiming the neck only moves the head bone; it does
+      // not keep the face toward the camera, and the head can tip down.
+      const faceDir = G(0).clone().sub(head);
+      if (faceDir.lengthSq() < 1e-6) faceDir.copy(forward);
+      faceDir.normalize();
+      // The nose sits a little below the ears, which tipped the face down. Keep the
+      // tracked look, but do not let the head hang.
+      faceDir.lerp(forward, 0.45).normalize();
+      let headUp = head.clone().sub(sh);
+      if (headUp.lengthSq() < 1e-6) headUp.set(0, 1, 0);
+      headUp.normalize();
+      const headRight = new THREE.Vector3().crossVectors(headUp, faceDir);
+      if (headRight.lengthSq() < 1e-6) headRight.set(1, 0, 0);
+      headRight.normalize();
+      headUp.crossVectors(faceDir, headRight).normalize();
+      const headBasis = new THREE.Matrix4().makeBasis(headRight, headUp, faceDir);
+      setWorldQuaternion(bones.head, new THREE.Quaternion().setFromRotationMatrix(headBasis));
+      body.updateMatrixWorld(true);
+
       reachArm('L', G(13), G(15));
       reachArm('R', G(14), G(16));
-      const leg = (side, hp, kn, an) => {
-        const hipJ = G(hp), knee = G(kn), ankle = G(an);
-        aim(bones['upperleg01.' + side], bones['upperleg02.' + side], hipJ.clone().lerp(knee, 0.5));
-        aim(bones['upperleg02.' + side], bones['lowerleg01.' + side], knee);
-        aim(bones['lowerleg01.' + side], bones['lowerleg02.' + side], knee.clone().lerp(ankle, 0.55));
-        aim(bones['lowerleg02.' + side], bones['foot.' + side], ankle);
+      const leg = (side, hp, kn, an, toe) => {
+        const upper = bones['upperleg01.' + side], kneeBone = bones['lowerleg01.' + side], foot = bones['foot.' + side];
+        if (!upper || !kneeBone || !foot) return;
+        body.updateMatrixWorld(true);
+        const hipPos = worldOf(upper), kneeNow = worldOf(kneeBone), ankleNow = worldOf(foot);
+        const lab = Math.max(1e-4, hipPos.distanceTo(kneeNow)), lcb = Math.max(1e-4, kneeNow.distanceTo(ankleNow));
+        const ankle = G(an);
+        const toAnkle = ankle.clone().sub(hipPos);
+        let dist = toAnkle.length() || 1e-4;
+        const maxd = lab + lcb - 1e-3, mind = Math.abs(lab - lcb) + 1e-3;
+        dist = Math.min(maxd, Math.max(mind, dist));
+        const dir = toAnkle.normalize();
+        let pole = G(kn).clone().sub(hipPos);
+        pole.addScaledVector(dir, -pole.dot(dir));
+        if (pole.lengthSq() < 1e-8) pole = faceHint.clone().addScaledVector(dir, -faceHint.dot(dir));
+        if (pole.lengthSq() < 1e-8) pole = new THREE.Vector3(0, 0, 1);
+        pole.normalize();
+        const cosA = Math.max(-1, Math.min(1, (lab * lab + dist * dist - lcb * lcb) / (2 * lab * dist)));
+        const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+        const knee = hipPos.clone().addScaledVector(dir, cosA * lab).addScaledVector(pole, sinA * lab);
+        aim(bones['upperleg01.' + side], bones['upperleg02.' + side], knee, pole);
+        aim(bones['upperleg02.' + side], bones['lowerleg01.' + side], knee, pole);
+        aim(bones['lowerleg01.' + side], bones['lowerleg02.' + side], ankle, pole);
+        aim(bones['lowerleg02.' + side], foot, ankle, pole);
+        const toeTarget = G(toe);
+        const toeDir = toeTarget.clone().sub(ankle);
+        if (toeDir.lengthSq() > 1e-6) {
+          toeDir.normalize();
+          const footUp = new THREE.Vector3(0, 1, 0);
+          const footRight = new THREE.Vector3().crossVectors(footUp, toeDir);
+          if (footRight.lengthSq() > 1e-6) {
+            footRight.normalize();
+            footUp.crossVectors(toeDir, footRight).normalize();
+            // Bind toes point forward (+Z). Keep the sole down and the toe toward the tracked toe.
+            const footBasis = new THREE.Matrix4().makeBasis(footRight, footUp, toeDir);
+            setWorldQuaternion(foot, new THREE.Quaternion().setFromRotationMatrix(footBasis));
+          }
+        }
       };
-      leg('L', 23, 25, 27); leg('R', 24, 26, 28);
+      leg('L', 23, 25, 27, 31); leg('R', 24, 26, 28, 32);
       bind.skeleton.update();
     }
 

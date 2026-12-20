@@ -11,7 +11,7 @@ Copyright holders at the CC0 release: Data Collection AB, Joel Palmius, Jonas Ha
 
 The GLB keeps the body mesh and the MakeHuman rig, dressed with these CC0 assets:
   shirt: Elvaerwyn, crude male t-shirt, CC0
-  shorts: Cortu Johnstone, jean shorts, CC0
+  shorts: Cortu Johnstone, jean shorts and diffuse texture, CC0
   socks: Joel Palmius, crude high socks, CC0
   shoes: MakeHuman system shoes05, CC0
   hair: MakeHuman system short02, CC0

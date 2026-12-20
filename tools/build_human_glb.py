@@ -241,7 +241,7 @@ def main():
         ("Shirt", ASSETS / "shirts/clothes/elvs_crude_t-shirt_male/elvs_crude_t-shirt_male.mhclo",
          None, [0.16, 0.42, 0.40, 1], 0.78, False),
         ("Shorts", ASSETS / "pants/clothes/cortu_jeans_shorts/cortu_jeans_shorts.mhclo",
-         None, [0.14, 0.17, 0.20, 1], 0.82, False),
+         ASSETS / "pants/clothes/cortu_jeans_shorts/jean_shorts_diff.png", [1, 1, 1, 1], 0.78, False),
         ("Socks", ASSETS / "socks/clothes/joepal_crude_high_socks/joepal_crude_high_socks.mhclo",
          None, [0.95, 0.95, 0.93, 1], 0.7, False),
         ("Shoes", ASSETS / "system/clothes/shoes05/shoes05.mhclo",
@@ -284,12 +284,17 @@ def main():
         bone = dominant_name(vid)
         if bone.startswith(("neck", "head")) or "lowerarm" in bone or bone.startswith("wrist"):
             continue
-        if near_any(p, shirt_m, 0.055) and not bone.startswith(("lowerleg", "foot", "upperleg", "pelvis")):
+        if near_any(p, shirt_m, 0.07) and not bone.startswith(("lowerleg", "foot", "upperleg", "pelvis")):
             hidden.add(vid)
-        elif near_any(p, shorts_m, 0.05) and ("upperleg" in bone or bone.startswith("pelvis") or bone == "root" or bone.startswith("spine")):
+        elif near_any(p, shorts_m, 0.07) and ("upperleg" in bone or bone.startswith("pelvis") or bone == "root" or bone.startswith("spine")):
             hidden.add(vid)
-        elif bone.startswith("spine") and near_any(p, shirt_m, 0.08):
+        elif bone.startswith("spine") and near_any(p, shirt_m, 0.09):
             hidden.add(vid)
+        elif (bone.startswith("pelvis") or bone == "root" or bone.startswith("spine")) and shorts_m:
+            # Close the waist and seat even where the low-poly shorts sit off the skin.
+            sy = [q[1] for q in shorts_m]
+            if min(sy) - 0.01 <= p[1] <= max(sy) + 0.02 and abs(p[0]) < 0.16:
+                hidden.add(vid)
 
     faces = [f for f in faces if not (f[0] in hidden and f[1] in hidden and f[2] in hidden)]
 
@@ -417,7 +422,7 @@ def main():
             ],
         }],
         "materials": [
-            {"name": "Skin", "pbrMetallicRoughness": {"baseColorFactor": [0.76, 0.57, 0.46, 1], "metallicFactor": 0, "roughnessFactor": 0.62}},
+            {"name": "Skin", "pbrMetallicRoughness": {"baseColorFactor": [0.82, 0.62, 0.50, 1], "metallicFactor": 0, "roughnessFactor": 0.58}},
         ],
         "skins": [{"name": "HumanRig", "joints": list(range(len(order))), "inverseBindMatrices": 5, "skeleton": index[roots[0]]}],
         "accessors": accessors,
@@ -462,13 +467,9 @@ def main():
             # shears a waistband weighted to them.
             if garment["name"] == "Shorts":
                 # Spine aiming shears a waistband, so the waist stays on the root.
-                # The legs of the shorts follow the thighs; otherwise they stay in
-                # the bind stance and read as a wide slab when the knees bend.
+                # Keep the original thigh weights so the legs of the shorts stay smooth.
                 hip = index.get("root", 0)
                 blended = [(hip if order[bi].startswith("spine") else bi, ww) for bi, ww in blended]
-                if p[1] < 0.05:
-                    leg = index.get("upperleg01.L" if p[0] < 0 else "upperleg01.R", hip)
-                    blended = [(leg, 1.0)]
             joints, ww = pack_influences(blended, head_bone)
             c_jnt.extend(joints)
             c_wgt.extend(ww)
@@ -487,9 +488,24 @@ def main():
                 acc_n[i][1] += ny
                 acc_n[i][2] += nz
             c_idx.extend((ia, ib, ic))
+        inflate = {"Shirt": 0.008, "Shorts": 0.012, "Socks": 0.004, "Shoes": 0.002}.get(garment["name"], 0.0)
         for i, n in enumerate(acc_n):
             ln = math.sqrt(n[0] ** 2 + n[1] ** 2 + n[2] ** 2) or 1.0
-            c_nrm[i * 3:i * 3 + 3] = (n[0] / ln, n[1] / ln, n[2] / ln)
+            nx, ny, nz = n[0] / ln, n[1] / ln, n[2] / ln
+            c_nrm[i * 3:i * 3 + 3] = (nx, ny, nz)
+            if inflate:
+                c_pos[i * 3] += nx * inflate
+                c_pos[i * 3 + 1] += ny * inflate
+                c_pos[i * 3 + 2] += nz * inflate
+        # Drop the shirt hem and lift the shorts waist so the side and seat stay covered.
+        if garment["name"] == "Shirt":
+            for i in range(len(c_pos) // 3):
+                if c_pos[i * 3 + 1] < 0.24:
+                    c_pos[i * 3 + 1] -= 0.04
+        if garment["name"] == "Shorts":
+            for i in range(len(c_pos) // 3):
+                if c_pos[i * 3 + 1] > 0.08:
+                    c_pos[i * 3 + 1] += 0.025
 
         def add_accessor(raw, component, typ, count, target, minmax=None):
             view = add_view(raw, target)
