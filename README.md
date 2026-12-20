@@ -1,4 +1,4 @@
-# Stroke Lab 3D
+# Grounders
 
 A 3D mechanics breakdown of golf swings and pickleball strokes from a phone video. The video is
 processed in the browser; nothing is uploaded.
