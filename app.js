@@ -27,7 +27,13 @@
     if (st.mode === 'example') st.input = exampleInput();
     const res = SwingLab.analyze(Object.assign({}, st.input, { sport, hand: pick('hand'), view: pick('view'), slowmo: $('slowmo').checked }));
     if (res.track && window.CourtPlace) res.track.place = CourtPlace.placeTrack(res.track, st.input && st.input.court);
-    if (res.track && st.input && st.input.paddle) res.track.paddle = st.input.paddle;
+    if (res.track && st.input && (st.input.paddleLeft || st.input.paddleRight || st.input.paddle)) {
+      const left = st.input.paddleLeft, right = st.input.paddleRight;
+      // Keep the paddle on the hand that analysis chose. The other hand often holds a ball,
+      // and a cue found there does not follow the paddle.
+      if (left && right) res.track.paddle = res.handUsed === 'left' ? left : right;
+      else res.track.paddle = st.input.paddle;
+    }
     else if (res.track && sport !== 'golf' && window.PaddleTrack && st.mode === 'example') {
       res.track.paddle = PaddleTrack.synthFromTrack(res.track, (res.handUsed || pick('hand')) === 'left' ? 0 : 1);
     }
@@ -297,8 +303,8 @@
     const j2 = Math.min(i + 1, tr.T - 1);
     const found = tr.paddle.found[i] || (u > 0.5 && tr.paddle.found[j2]);
     const src = tr.paddle.found[i] ? i : j2;
-    const side = (res.handUsed || pick('hand')) === 'left' ? 0 : 1;
-    const wr = side === 0 ? 15 : 16, el = side === 0 ? 13 : 14;
+    const held = tr.paddle.held === 15 || tr.paddle.held === 16 ? tr.paddle.held : ((res.handUsed || pick('hand')) === 'left' ? 15 : 16);
+    const wr = held, el = held === 15 ? 13 : 14;
     const hx = (tr.joints[wr].x[i] * (1 - u) + tr.joints[wr].x[j2] * u) * k;
     const hy = (tr.joints[wr].y[i] * (1 - u) + tr.joints[wr].y[j2] * u) * k;
     let ang, length, width, measured = false;
@@ -432,12 +438,12 @@
       // Read frames between t0 and t1 and track the body in each.
       // Prefer decoding by playing the clip: seeking frame by frame is slow and can land between frames.
       const work = document.createElement('canvas'), wctx = work.getContext('2d', { willReadFrequently: true });
-      const grabGray = () => {
-        const scale = Math.min(1, 320 / Math.max(W, H));
+      const grabGray = (maxDim) => {
+        const scale = Math.min(1, (maxDim || 320) / Math.max(W, H));
         work.width = Math.max(2, Math.round(W * scale)); work.height = Math.max(2, Math.round(H * scale));
         wctx.drawImage(vid, 0, 0, work.width, work.height);
         const img = wctx.getImageData(0, 0, work.width, work.height);
-        return { gray: PaddleTrack.toGray(img.data, work.width * work.height), w: work.width, h: work.height, scale };
+        return { gray: PaddleTrack.toGray(img.data, work.width * work.height), rgba: img.data, w: work.width, h: work.height, scale };
       };
       const nextVideoFrame = () => new Promise(resolve => {
         if (vid.requestVideoFrameCallback) vid.requestVideoFrameCallback((now, meta) => resolve(meta.mediaTime));
@@ -487,21 +493,28 @@
         return sampleSeek(t0, t1, step, label, onFrame);
       };
       const golf = pick('sport') === 'golf'; let later = '';
-      const paddleFrames = [];
+      const paddleLeft = [], paddleRight = [];
       const onPickleFrame = (lm) => {
-        if (!window.PaddleTrack || !lm) { paddleFrames.push({ found: false, conf: 0 }); return; }
-        const g = grabGray();
+        const miss = { found: false, conf: 0 };
+        if (!window.PaddleTrack || !lm) { paddleLeft.push(miss); paddleRight.push(miss); return; }
+        const g = grabGray(640);
         const torso = Math.hypot((lm[11].x + lm[12].x) / 2 - (lm[23].x + lm[24].x) / 2, (lm[11].y + lm[12].y) / 2 - (lm[23].y + lm[24].y) / 2) * g.h;
         const sx = g.w / W, sy = g.h / H, s = (sx + sy) / 2 || 1;
-        const tries = [15, 16].filter(j => lm[j]).map(j => {
-          const hit = PaddleTrack.findFrame(g.gray, g.w, g.h, { hx: lm[j].x * g.w, hy: lm[j].y * g.h, torso });
+        const measure = (j) => {
+          if (!lm[j]) return miss;
+          const elbow = j === 15 ? 13 : 14;
+          const hit = PaddleTrack.findFrame(g.gray, g.w, g.h, {
+            hx: lm[j].x * g.w, hy: lm[j].y * g.h, torso, rgba: g.rgba,
+            ex: lm[elbow] ? lm[elbow].x * g.w : null, ey: lm[elbow] ? lm[elbow].y * g.h : null
+          });
           if (hit && hit.found) {
             hit.x /= sx; hit.y /= sy; hit.length /= s; hit.width /= s; hit.hand = j;
+            return hit;
           }
-          return hit;
-        });
-        tries.sort((a, b) => (b.conf || 0) - (a.conf || 0));
-        paddleFrames.push(tries[0] || { found: false, conf: 0 });
+          return miss;
+        };
+        paddleLeft.push(measure(15));
+        paddleRight.push(measure(16));
       };
       // First pass covers the clip. Short clips are read at full detail straight away.
       const coarse = dur <= 6 ? Math.max(1 / 60, dur / MAX_SAMPLES) : Math.max(golf ? 1 / 8 : 1 / PICKLE_FPS, dur / Math.max(MAX_SAMPLES, golf ? MAX_SAMPLES : Math.ceil(dur * PICKLE_FPS)));
@@ -510,7 +523,11 @@
       else { // pickleball: cover the clip. Strokes are quick, so keep about 30 samples a second.
         const span = dur, step = Math.max(1 / PICKLE_FPS, span / Math.max(MAX_SAMPLES, Math.ceil(span * PICKLE_FPS)));
         input = await sample(0, span, step, 'Tracking', onPickleFrame);
-        if (paddleFrames.length === input.frames.length) input.paddle = PaddleTrack.smoothTrack(paddleFrames, input.times);
+        if (paddleRight.length === input.frames.length) {
+          input.paddleLeft = PaddleTrack.smoothTrack(paddleLeft, input.times);
+          input.paddleRight = PaddleTrack.smoothTrack(paddleRight, input.times);
+          input.paddle = input.paddleRight;
+        }
         if (isFinite(vid.duration) && vid.duration > MAX_SECONDS + 0.5) later = `Only the first ${MAX_SECONDS} seconds were analysed.`;
       }
       // Court lines: try a few frames. If they are not reliable, placement falls back to the feet.

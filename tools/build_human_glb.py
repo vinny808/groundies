@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""Build models/human.glb from the MakeHuman CC0 base mesh, skeleton and weights.
+"""Build models/human.glb from the MakeHuman CC0 base mesh, skeleton, weights, and clothes.
 
 Sources (not committed):
   base.obj, default.mhskel, default_weights.mhw
   from https://github.com/makehumancommunity/makehuman
+  clothing, hair, eyes, and brows from the MakeHuman CC0 asset packs
   licence: CC0 1.0
 """
-import json, math, struct, sys
+import json, math, struct, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/mh")
+ASSETS = Path(sys.argv[2] if len(sys.argv) > 2 else "/tmp/mh-assets")
 OUT = ROOT / "models" / "human.glb"
 
-KEEP_GROUPS = {"body", "helper-l-eye", "helper-r-eye"}
+# Helper eyes are the blank white spheres. The dressed figure uses the CC0 eye mesh instead.
+KEEP_GROUPS = {"body"}
 # Phone GPUs and the bundled three.js skinning path are happier with a small rig.
 # Finger, toe, and face weights are folded into the nearest kept parent.
 KEEP_BONES = {
@@ -50,6 +53,124 @@ def load_obj(path):
 def centroid(verts, ids):
     n = len(ids) or 1
     return tuple(sum(verts[i][k] for i in ids) / n for k in range(3))
+
+
+def load_cloth_obj(path):
+    verts, uvs, faces = [], [], []
+    for line in path.read_text(errors="replace").splitlines():
+        if line.startswith("v "):
+            verts.append(tuple(map(float, line.split()[1:4])))
+        elif line.startswith("vt "):
+            u, v = map(float, line.split()[1:3])
+            uvs.append((u, v))
+        elif line.startswith("f "):
+            corners = []
+            for part in line.split()[1:]:
+                bits = part.split("/")
+                vi = int(bits[0]) - 1
+                ti = int(bits[1]) - 1 if len(bits) > 1 and bits[1] else None
+                corners.append((vi, ti))
+            for i in range(1, len(corners) - 1):
+                faces.append((corners[0], corners[i], corners[i + 1]))
+    return verts, uvs, faces
+
+
+def parse_mhclo(path):
+    scale, maps, delete = {}, [], set()
+    obj_name = None
+    in_verts = in_del = False
+    for raw in path.read_text(errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        key = line.split()[0]
+        if key == "obj_file":
+            obj_name = line.split(None, 1)[1]
+            in_verts = in_del = False
+            continue
+        if key in ("x_scale", "y_scale", "z_scale"):
+            _, a, b, s = line.split()
+            scale[key] = (int(a), int(b), float(s))
+            continue
+        if key == "verts":
+            in_verts, in_del = True, False
+            continue
+        if key == "delete_verts":
+            in_verts, in_del = False, True
+            continue
+        if in_del:
+            if key[0].isalpha():
+                in_del = False
+            else:
+                toks = line.replace("-", " - ").split()
+                j = 0
+                while j < len(toks):
+                    if j + 2 < len(toks) and toks[j + 1] == "-":
+                        delete.update(range(int(toks[j]), int(toks[j + 2]) + 1))
+                        j += 3
+                    else:
+                        delete.add(int(toks[j]))
+                        j += 1
+                continue
+        if in_verts:
+            if key in ("material", "vertexboneweights_file", "vertexboneweights"):
+                continue
+            if key[0].isalpha():
+                in_verts = False
+            else:
+                parts = line.split()
+                if len(parts) == 1:
+                    vi = int(parts[0])
+                    maps.append((vi, vi, vi, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+                elif len(parts) >= 9:
+                    maps.append(tuple(int(parts[k]) for k in range(3)) + tuple(float(parts[k]) for k in range(3, 9)))
+                continue
+    return obj_name, scale, maps, delete
+
+
+def fit_mhclo(base_verts, mhclo_path):
+    obj_name, scale, maps, delete = parse_mhclo(mhclo_path)
+    def axis_size(key, axis):
+        a, b, denom = scale[key]
+        return abs(base_verts[a][axis] - base_verts[b][axis]) / denom
+    sx, sy, sz = axis_size("x_scale", 0), axis_size("y_scale", 1), axis_size("z_scale", 2)
+    fitted = []
+    for v1, v2, v3, w1, w2, w3, ox, oy, oz in maps:
+        p = [0.0, 0.0, 0.0]
+        for w, vi in ((w1, v1), (w2, v2), (w3, v3)):
+            for k in range(3):
+                p[k] += w * base_verts[vi][k]
+        # MHCLO offsets are MakeHuman Y-up: x, y, z.
+        p[0] += ox * sx
+        p[1] += oy * sy
+        p[2] += oz * sz
+        fitted.append(tuple(p))
+    return obj_name, fitted, maps, delete
+
+
+def pack_influences(influ_list, head_bone):
+    merged = {}
+    for bi, w in influ_list:
+        merged[bi] = merged.get(bi, 0.0) + w
+    inf = sorted(merged.items(), key=lambda t: -t[1])[:4]
+    if not inf:
+        inf = [(head_bone, 1.0)]
+    total = sum(w for _, w in inf) or 1.0
+    while len(inf) < 4:
+        inf.append((0, 0.0))
+    joints = [j for j, _ in inf]
+    weights = [w / total for _, w in inf]
+    return joints, weights
+
+
+def prepare_texture(src, dest, size=1024):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.check_call([
+        "ffmpeg", "-y", "-i", str(src),
+        "-vf", f"scale={size}:{size}:force_original_aspect_ratio=decrease",
+        str(dest),
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return dest.read_bytes()
 
 
 def main():
@@ -95,10 +216,6 @@ def main():
         else:
             roots.append(name)
 
-    # Collect used vertices and build a compact mesh. Body and eyes stay separate primitives.
-    used = sorted({i for f in faces for i in f[:3]})
-    remap = {src: i for i, src in enumerate(used)}
-
     # Per-vertex influences from MakeHuman weights (vertex index -> list of (bone, w)).
     influ = [[] for _ in verts]
     folded = {}
@@ -111,6 +228,74 @@ def main():
         for vid, w in pairs:
             if 0 <= vid < len(influ) and w > 0:
                 influ[vid].append((index[bone], float(w)))
+
+    head_bone = index.get("head", 0)
+
+    def dominant_name(vid):
+        if not influ[vid]:
+            return ""
+        bi = max(influ[vid], key=lambda t: t[1])[0]
+        return order[bi]
+
+    garments = [
+        ("Shirt", ASSETS / "shirts/clothes/elvs_crude_t-shirt_male/elvs_crude_t-shirt_male.mhclo",
+         None, [0.16, 0.42, 0.40, 1], 0.78, False),
+        ("Shorts", ASSETS / "pants/clothes/cortu_jeans_shorts/cortu_jeans_shorts.mhclo",
+         None, [0.14, 0.17, 0.20, 1], 0.82, False),
+        ("Socks", ASSETS / "socks/clothes/joepal_crude_high_socks/joepal_crude_high_socks.mhclo",
+         None, [0.95, 0.95, 0.93, 1], 0.7, False),
+        ("Shoes", ASSETS / "system/clothes/shoes05/shoes05.mhclo",
+         ASSETS / "system/clothes/shoes05/shoes05_diffuse.png", [1, 1, 1, 1], 0.55, False),
+        ("Hair", ASSETS / "system/hair/short02/short02.mhclo",
+         ASSETS / "system/hair/short02/short02_diffuse.png", [1, 1, 1, 1], 0.88, True),
+        ("Brows", ASSETS / "system/eyebrows/eyebrow006/eyebrow006.mhclo",
+         ASSETS / "system/eyebrows/eyebrow006/eyebrow006.png", [1, 1, 1, 1], 0.7, True),
+        ("Eyes", ASSETS / "system/eyes/low-poly/low-poly.mhclo",
+         ASSETS / "system/eyes/materials/brown_eye.png", [1, 1, 1, 1], 0.28, False),
+    ]
+    fitted = []
+    delete = set()
+    for name, mhclo, tex, color, rough, cutout in garments:
+        if not mhclo.exists():
+            raise SystemExit(f"missing clothing asset {mhclo}")
+        obj_name, pts, maps, deleted = fit_mhclo(verts, mhclo)
+        obj_path = mhclo.parent / obj_name
+        fitted.append({
+            "name": name, "pts": pts, "maps": maps, "obj": obj_path,
+            "tex": tex, "color": color, "rough": rough, "cutout": cutout,
+        })
+        delete |= deleted
+
+    body_m = [xyz(p) for p in verts]
+    shirt_m = [xyz(p) for p in fitted[0]["pts"]]
+    shorts_m = [xyz(p) for p in fitted[1]["pts"]]
+
+    def near_any(point, cloud, limit):
+        lx, ly, lz = point
+        lim2 = limit * limit
+        for x, y, z in cloud:
+            dx, dy, dz = lx - x, ly - y, lz - z
+            if dx * dx + dy * dy + dz * dz <= lim2:
+                return True
+        return False
+
+    hidden = set(delete)
+    for vid, p in enumerate(body_m):
+        bone = dominant_name(vid)
+        if bone.startswith(("neck", "head")) or "lowerarm" in bone or bone.startswith("wrist"):
+            continue
+        if near_any(p, shirt_m, 0.055) and not bone.startswith(("lowerleg", "foot", "upperleg", "pelvis")):
+            hidden.add(vid)
+        elif near_any(p, shorts_m, 0.05) and ("upperleg" in bone or bone.startswith("pelvis") or bone == "root" or bone.startswith("spine")):
+            hidden.add(vid)
+        elif bone.startswith("spine") and near_any(p, shirt_m, 0.08):
+            hidden.add(vid)
+
+    faces = [f for f in faces if not (f[0] in hidden and f[1] in hidden and f[2] in hidden)]
+
+    # Collect used vertices and build a compact mesh. The blank helper eyes are left out.
+    used = sorted({i for f in faces for i in f[:3]})
+    remap = {src: i for i, src in enumerate(used)}
 
     positions, normals, joints_a, weights_a = [], [], [], []
     # Accumulate normals on the compact vertices.
@@ -128,7 +313,6 @@ def main():
             acc[i][2] += nz
         (eye_idx if group.startswith("helper-") else body_idx).extend((ia, ib, ic))
 
-    head_bone = index.get("head", 0)
     for src, dst in remap.items():
         p = xyz(verts[src])
         positions.extend(p)
@@ -209,7 +393,6 @@ def main():
     jnt_view = add_view(u16(joints_a), 34962)
     wgt_view = add_view(f32(weights_a), 34962)
     body_view = add_view(u32(body_idx), 34963)
-    eye_view = add_view(u32(eye_idx), 34963)
     ibm_view = add_view(f32(ibm))
 
     xs, ys, zs = positions[0::3], positions[1::3], positions[2::3]
@@ -219,7 +402,6 @@ def main():
     accessors.append({"bufferView": jnt_view, "componentType": 5123, "count": len(used), "type": "VEC4"})
     accessors.append({"bufferView": wgt_view, "componentType": 5126, "count": len(used), "type": "VEC4"})
     accessors.append({"bufferView": body_view, "componentType": 5125, "count": len(body_idx), "type": "SCALAR"})
-    accessors.append({"bufferView": eye_view, "componentType": 5125, "count": len(eye_idx), "type": "SCALAR"})
     accessors.append({"bufferView": ibm_view, "componentType": 5126, "count": len(order), "type": "MAT4"})
 
     gltf = {
@@ -232,18 +414,126 @@ def main():
             "name": "Human",
             "primitives": [
                 {"attributes": {"POSITION": 0, "NORMAL": 1, "JOINTS_0": 2, "WEIGHTS_0": 3}, "indices": 4, "material": 0},
-                {"attributes": {"POSITION": 0, "NORMAL": 1, "JOINTS_0": 2, "WEIGHTS_0": 3}, "indices": 5, "material": 1},
             ],
         }],
         "materials": [
             {"name": "Skin", "pbrMetallicRoughness": {"baseColorFactor": [0.76, 0.57, 0.46, 1], "metallicFactor": 0, "roughnessFactor": 0.62}},
-            {"name": "Eye", "pbrMetallicRoughness": {"baseColorFactor": [0.92, 0.93, 0.94, 1], "metallicFactor": 0, "roughnessFactor": 0.25}},
         ],
-        "skins": [{"name": "HumanRig", "joints": list(range(len(order))), "inverseBindMatrices": 6, "skeleton": index[roots[0]]}],
+        "skins": [{"name": "HumanRig", "joints": list(range(len(order))), "inverseBindMatrices": 5, "skeleton": index[roots[0]]}],
         "accessors": accessors,
         "bufferViews": views,
         "buffers": [{"byteLength": 0}],
+        "images": [],
+        "textures": [],
+        "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}],
     }
+
+    tex_dir = Path("/tmp/mh-tex")
+    for garment in fitted:
+        obj_verts, obj_uvs, obj_faces = load_cloth_obj(garment["obj"])
+        if len(garment["pts"]) != len(obj_verts):
+            raise SystemExit(f"{garment['name']} vertex count {len(garment['pts'])} != obj {len(obj_verts)}")
+        # Split corners so each OBJ uv stays with its vertex.
+        corner_index = {}
+        c_pos, c_nrm, c_uv, c_jnt, c_wgt, c_idx = [], [], [], [], [], []
+        acc_n = []
+
+        def corner(vi, ti):
+            key = (vi, ti)
+            if key in corner_index:
+                return corner_index[key]
+            dst = len(corner_index)
+            corner_index[key] = dst
+            p = xyz(garment["pts"][vi])
+            c_pos.extend(p)
+            c_nrm.extend((0.0, 0.0, 0.0))
+            acc_n.append([0.0, 0.0, 0.0])
+            if ti is not None and 0 <= ti < len(obj_uvs):
+                u, v = obj_uvs[ti]
+                c_uv.extend((u, 1.0 - v))
+            else:
+                c_uv.extend((0.0, 0.0))
+            mapped = garment["maps"][vi]
+            blended = []
+            for w, src in ((mapped[3], mapped[0]), (mapped[4], mapped[1]), (mapped[5], mapped[2])):
+                if 0 <= src < len(influ):
+                    blended.extend((bi, ww * w) for bi, ww in influ[src])
+            # Shorts sit on the hips. Spine bones are re-aimed up the torso, which
+            # shears a waistband weighted to them.
+            if garment["name"] == "Shorts":
+                # Spine aiming shears a waistband, so the waist stays on the root.
+                # The legs of the shorts follow the thighs; otherwise they stay in
+                # the bind stance and read as a wide slab when the knees bend.
+                hip = index.get("root", 0)
+                blended = [(hip if order[bi].startswith("spine") else bi, ww) for bi, ww in blended]
+                if p[1] < 0.05:
+                    leg = index.get("upperleg01.L" if p[0] < 0 else "upperleg01.R", hip)
+                    blended = [(leg, 1.0)]
+            joints, ww = pack_influences(blended, head_bone)
+            c_jnt.extend(joints)
+            c_wgt.extend(ww)
+            return dst
+
+        for (a, ta), (b, tb), (c, tc) in obj_faces:
+            ia, ib, ic = corner(a, ta), corner(b, tb), corner(c, tc)
+            pa = c_pos[ia * 3:ia * 3 + 3]
+            pb = c_pos[ib * 3:ib * 3 + 3]
+            pc = c_pos[ic * 3:ic * 3 + 3]
+            ux, uy, uz = pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]
+            vx, vy, vz = pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]
+            nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+            for i in (ia, ib, ic):
+                acc_n[i][0] += nx
+                acc_n[i][1] += ny
+                acc_n[i][2] += nz
+            c_idx.extend((ia, ib, ic))
+        for i, n in enumerate(acc_n):
+            ln = math.sqrt(n[0] ** 2 + n[1] ** 2 + n[2] ** 2) or 1.0
+            c_nrm[i * 3:i * 3 + 3] = (n[0] / ln, n[1] / ln, n[2] / ln)
+
+        def add_accessor(raw, component, typ, count, target, minmax=None):
+            view = add_view(raw, target)
+            acc = {"bufferView": view, "componentType": component, "count": count, "type": typ}
+            if minmax:
+                acc["min"], acc["max"] = minmax
+            accessors.append(acc)
+            return len(accessors) - 1
+
+        nverts = len(c_pos) // 3
+        xs, ys, zs = c_pos[0::3], c_pos[1::3], c_pos[2::3]
+        attrs = {
+            "POSITION": add_accessor(f32(c_pos), 5126, "VEC3", nverts, 34962, ([min(xs), min(ys), min(zs)], [max(xs), max(ys), max(zs)])),
+            "NORMAL": add_accessor(f32(c_nrm), 5126, "VEC3", nverts, 34962),
+            "JOINTS_0": add_accessor(u16(c_jnt), 5123, "VEC4", nverts, 34962),
+            "WEIGHTS_0": add_accessor(f32(c_wgt), 5126, "VEC4", nverts, 34962),
+        }
+        if garment["tex"]:
+            attrs["TEXCOORD_0"] = add_accessor(f32(c_uv), 5126, "VEC2", nverts, 34962)
+        prim = {"attributes": attrs, "indices": add_accessor(u32(c_idx), 5125, "SCALAR", len(c_idx), 34963), "material": len(gltf["materials"])}
+        gltf["meshes"][0]["primitives"].append(prim)
+        mat = {
+            "name": garment["name"],
+            "pbrMetallicRoughness": {
+                "baseColorFactor": garment["color"],
+                "metallicFactor": 0,
+                "roughnessFactor": garment["rough"],
+            },
+        }
+        if garment["tex"]:
+            png = prepare_texture(garment["tex"], tex_dir / (garment["name"] + ".png"), 1024 if garment["name"] != "Brows" else 512)
+            view = add_view(png)
+            gltf["images"].append({"bufferView": view, "mimeType": "image/png", "name": garment["name"]})
+            gltf["textures"].append({"sampler": 0, "source": len(gltf["images"]) - 1})
+            mat["pbrMetallicRoughness"]["baseColorTexture"] = {"index": len(gltf["textures"]) - 1}
+        if garment["cutout"]:
+            mat["alphaMode"] = "MASK"
+            mat["alphaCutoff"] = 0.35
+            mat["doubleSided"] = True
+        gltf["materials"].append(mat)
+        print(f"  {garment['name']}: {nverts} verts, {len(c_idx)//3} tris")
+
+    if not gltf["images"]:
+        gltf.pop("images"); gltf.pop("textures"); gltf.pop("samplers")
 
     blob = b"".join(bin_parts)
     gltf["buffers"][0]["byteLength"] = len(blob)

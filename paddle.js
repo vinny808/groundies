@@ -40,66 +40,124 @@
     return gray[iy * w + ix];
   }
 
-  /* Hand prior in working-picture pixels. torso is the shoulder-to-hip length in the same pixels. */
+  function pix(gray, rgb, w, h, x, y) {
+    const ix = x | 0, iy = y | 0;
+    if (ix < 1 || iy < 1 || ix >= w - 1 || iy >= h - 1) return null;
+    if (rgb) {
+      const i = (iy * w + ix) * 4;
+      return [rgb[i], rgb[i + 1], rgb[i + 2]];
+    }
+    const g = gray[iy * w + ix];
+    return [g, g, g];
+  }
+  function cdist(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
+  function isSkin(c) {
+    return c && c[0] > 95 && c[1] > 40 && c[2] > 20 && c[0] > c[1] && c[1] > c[2] && (c[0] - c[2]) > 28 && (c[0] - c[1]) < 95;
+  }
+  function angDiff2(a, b) {
+    let d = a - b;
+    while (d > Math.PI) d -= 2 * Math.PI;
+    while (d < -Math.PI) d += 2 * Math.PI;
+    return d;
+  }
+
+  /* Hand prior in working-picture pixels. torso is the shoulder-to-hip length in the same pixels.
+     Optional elbow (ex, ey) stops the search walking back up the arm. Optional rgba lets the
+     search use colour, which separates a paddle from a court line or a shirt edge. */
   function findFrame(gray, w, h, prior) {
     const hx = prior.hx, hy = prior.hy, U = Math.max(12, prior.torso || 40);
-    const reach = 1.15 * U;
-    const x0 = Math.max(2, Math.floor(hx - reach)), x1 = Math.min(w - 3, Math.ceil(hx + reach));
-    const y0 = Math.max(2, Math.floor(hy - reach)), y1 = Math.min(h - 3, Math.ceil(hy + reach));
-    if (x1 - x0 < 8 || y1 - y0 < 8) return { found: false, conf: 0 };
+    const rgb = prior.rgba || null;
+    const reach = 1.2 * U;
+    if (hx < 2 || hy < 2 || hx > w - 3 || hy > h - 3) return { found: false, conf: 0 };
 
-    // Local contrast: a paddle face is a compact region that differs from the court around the hand.
-    let sum = 0, cnt = 0;
-    for (let y = y0; y <= y1; y += 2) for (let x = x0; x <= x1; x += 2) { sum += gray[y * w + x]; cnt++; }
-    const mean = cnt ? sum / cnt : 128;
-
-    const NA = 36, STEP = Math.PI / NA; // undirected axis, 5 degree steps
+    const hasElbow = prior.ex != null && prior.ey != null;
+    const outAng = hasElbow ? Math.atan2(hy - prior.ey, hx - prior.ex) : 0;
+    const NA = 72, STEP = (Math.PI * 2) / NA;
     let best = null;
     for (let a = 0; a < NA; a++) {
       const ang = a * STEP, dx = Math.cos(ang), dy = Math.sin(ang), nx = -dy, ny = dx;
-      // Walk out from the hand along both directions; the paddle runs one way, the forearm the other.
-      for (const sign of [1, -1]) {
-        const sx = dx * sign, sy = dy * sign;
-        let lenPx = 0, wide = 0, hits = 0, miss = 0;
-        const maxLen = 0.95 * U, minLen = 0.28 * U;
-        for (let r = 0.08 * U; r <= maxLen; r += 1.5) {
-          const cx = hx + sx * r, cy = hy + sy * r;
-          let row = 0, rowN = 0, half = 0;
-          for (let k = -0.28 * U; k <= 0.28 * U; k += 1.5) {
-            const v = sample(gray, w, h, cx + nx * k, cy + ny * k);
-            if (v < 0) continue;
-            rowN++;
-            if (Math.abs(v - mean) > 18) { row++; if (Math.abs(k) > half) half = Math.abs(k); }
+      const away = hasElbow ? Math.cos(angDiff2(ang, outAng)) : 0.35;
+      // The paddle continues past the hand. Walking back toward the elbow follows the forearm.
+      if (hasElbow && away < -0.15) continue;
+      const maxLen = 1.08 * U, minLen = 0.22 * U;
+      let lenPx = 0, wide = 0, hits = 0, miss = 0, skin = 0, obj = 0, ended = false, seen = false;
+      for (let r = 0.04 * U; r <= maxLen; r += 2) {
+        const cx = hx + dx * r, cy = hy + dy * r;
+        const bgL = pix(gray, rgb, w, h, cx + nx * 0.24 * U, cy + ny * 0.24 * U);
+        const bgR = pix(gray, rgb, w, h, cx - nx * 0.24 * U, cy - ny * 0.24 * U);
+        if (!bgL || !bgR) { if (++miss > 2) { ended = true; break; } continue; }
+        let row = 0, rowN = 0, half = 0;
+        for (let k = -0.17 * U; k <= 0.17 * U; k += 2) {
+          const v = pix(gray, rgb, w, h, cx + nx * k, cy + ny * k);
+          if (!v) continue;
+          rowN++;
+          if (Math.min(cdist(v, bgL), cdist(v, bgR)) > 30) {
+            row++; obj++;
+            if (isSkin(v)) skin++;
+            if (Math.abs(k) > half) half = Math.abs(k);
           }
-          if (rowN && row / rowN >= 0.28) { hits++; miss = 0; lenPx = r; wide += half; }
-          else if (++miss > 3) break;
         }
-        if (lenPx < minLen || hits < 4) continue;
-        const width = (wide / hits) * 2;
-        const aspect = width / Math.max(1, lenPx);
-        // A paddle face is wider than a forearm and shorter than a club.
-        if (aspect < 0.12 || aspect > 0.85) continue;
-        const score = hits * (0.4 + aspect) * (lenPx / U);
-        if (!best || score > best.score) {
-          best = { score, ang: Math.atan2(sy, sx), len: lenPx, width, aspect, hits };
-        }
+        if (rowN && row / rowN >= 0.32) { seen = true; hits++; miss = 0; lenPx = r; wide += half; }
+        else if (!seen) { if (r > 0.30 * U) break; }
+        else if (++miss > 2) { ended = true; break; }
+      }
+      if (lenPx < minLen || hits < 6) continue;
+      const width = (wide / hits) * 2;
+      const aspect = width / Math.max(1, lenPx);
+      // A ball is short and round. A court line is thin and does not end.
+      if (aspect < 0.12 || aspect > 0.78) continue;
+      const skinFrac = obj ? skin / obj : 1;
+      if (skinFrac > 0.55) continue;
+      let score = hits * (ended ? 1.35 : 0.4) * (0.35 + Math.min(aspect, 0.55));
+      score *= hasElbow ? (0.55 + 0.45 * Math.max(0, away)) : 1;
+      score *= (1 - 0.55 * skinFrac);
+      if (!ended) score *= 0.55;
+      if (!best || score > best.score) best = { score, ang, len: lenPx, width, aspect, hits, ended };
+    }
+    if (!best || best.score < 16) return { found: false, conf: 0 };
+
+    // Fit the centre line of the object around the winning ray, so the cue follows the face
+    // rather than one bright edge.
+    const dx = Math.cos(best.ang), dy = Math.sin(best.ang), nx = -dy, ny = dx;
+    let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, n = 0, far = 0;
+    const halfW = Math.max(4, best.width * 0.65);
+    for (let r = 0.08 * U; r <= best.len; r += 2) {
+      for (let k = -halfW; k <= halfW; k += 2) {
+        const x = hx + dx * r + nx * k, y = hy + dy * r + ny * k;
+        const v = pix(gray, rgb, w, h, x, y);
+        const bg = pix(gray, rgb, w, h, hx + dx * r + nx * (halfW + 0.08 * U), hy + dy * r + ny * (halfW + 0.08 * U));
+        if (!v || !bg) continue;
+        if (cdist(v, bg) < 28) continue;
+        sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; n++;
+        const along = (x - hx) * dx + (y - hy) * dy;
+        if (along > far) far = along;
       }
     }
-    if (!best || best.score < 3.2) return { found: false, conf: 0 };
-
-    // Face-on amount: a paddle seen face-on is about half as wide as it is long.
-    const open = Math.max(0, Math.min(1, best.aspect / (PADDLE_WID / PADDLE_LEN)));
-    const conf = Math.max(0, Math.min(1, (best.score - 3.2) / 8));
+    let ang = best.ang, length = best.len, width = best.width;
+    if (n >= 12) {
+      const mx = sx / n, my = sy / n;
+      const cxx = sxx / n - mx * mx, cyy = syy / n - my * my, cxy = sxy / n - mx * my;
+      let fit = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+      // Keep the fitted axis pointing away from the hand, along the ray.
+      if (Math.cos(fit) * dx + Math.sin(fit) * dy < 0) fit += Math.PI;
+      if (Math.abs(angDiff2(fit, best.ang)) < 0.45) ang = fit;
+      if (far > length * 0.7) length = far;
+    }
+    const aspect = width / Math.max(1, length);
+    const open = Math.max(0, Math.min(1, aspect / (PADDLE_WID / PADDLE_LEN)));
+    const conf = Math.max(0, Math.min(1, (best.score - 16) / 36));
+    const found = best.ended && best.score >= 20;
     return {
-      found: conf >= 0.28,
-      conf,
-      x: hx + Math.cos(best.ang) * best.len * 0.55,
-      y: hy + Math.sin(best.ang) * best.len * 0.55,
-      angle: best.ang,
-      length: best.len,
-      width: best.width,
+      found,
+      conf: found ? conf : 0,
+      score: best.score,
+      x: hx + Math.cos(ang) * length * 0.55,
+      y: hy + Math.sin(ang) * length * 0.55,
+      angle: ang,
+      length,
+      width,
       open,
-      source: conf >= 0.28 ? 'measured' : 'estimated'
+      source: found ? 'measured' : 'estimated'
     };
   }
 
@@ -120,7 +178,8 @@
     const T = frames.length;
     const angle = new Float64Array(T), open = new Float64Array(T), conf = new Float64Array(T);
     const found = new Uint8Array(T), x = new Float64Array(T), y = new Float64Array(T);
-    const length = new Float64Array(T), width = new Float64Array(T);
+    const length = new Float64Array(T), width = new Float64Array(T), hand = new Int16Array(T);
+    hand.fill(-1);
     let last = null;
     for (let i = 0; i < T; i++) {
       const f = frames[i];
@@ -137,12 +196,12 @@
           angle[i] = f.angle; open[i] = f.open; x[i] = f.x; y[i] = f.y;
           length[i] = f.length || 0; width[i] = f.width || 0;
         }
-        conf[i] = f.conf; found[i] = 1;
-        last = { angle: angle[i], open: open[i], x: x[i], y: y[i], length: length[i], width: width[i] };
+        conf[i] = f.conf; found[i] = 1; hand[i] = f.hand == null ? -1 : f.hand;
+        last = { angle: angle[i], open: open[i], x: x[i], y: y[i], length: length[i], width: width[i], hand: hand[i] };
       } else if (last && i > 0 && found[i - 1] && (times[i] - times[i - 1]) < 0.08) {
         // Carry a confident pose across a single missed frame, then drop back to the hand.
         angle[i] = last.angle; open[i] = last.open; x[i] = last.x; y[i] = last.y;
-        length[i] = last.length; width[i] = last.width;
+        length[i] = last.length; width[i] = last.width; hand[i] = last.hand;
         conf[i] = Math.max(0, conf[i - 1] - 0.25); found[i] = conf[i] >= 0.28 ? 1 : 0;
         if (!found[i]) last = null;
       } else {
@@ -150,7 +209,10 @@
       }
     }
     let n = 0; for (let i = 0; i < T; i++) n += found[i];
-    return { angle, open, conf, found, x, y, length, width, coverage: T ? n / T : 0 };
+    let left = 0, right = 0;
+    for (let i = 0; i < T; i++) { if (hand[i] === 15) left++; else if (hand[i] === 16) right++; }
+    const held = right > left ? 16 : left > right ? 15 : -1;
+    return { angle, open, conf, found, x, y, length, width, hand, held, coverage: T ? n / T : 0 };
   }
 
   /* Figure frame: x right, y up, z toward the camera.
@@ -216,10 +278,11 @@
     };
   }
 
-  /* Seat the paddle in the palm, shaft continuing the forearm and hand. */
+  /* Seat the paddle in the palm. The shaft follows the hand more than the forearm,
+     because a held paddle continues past the knuckles rather than staying on the arm. */
   function poseFromHand(hand) {
     const ax = handAxes(hand);
-    const shaft = unit(add(scale(ax.forearm, 0.62), scale(ax.handDir, 0.38)));
+    const shaft = unit(add(scale(ax.forearm, 0.28), scale(ax.handDir, 0.72)));
     const face = faceFromShaft(shaft, 0.35, ax.palm);
     const palm = add(hand.wrist, scale(ax.handDir, PALM_ALONG));
     const origin = sub(palm, scale(shaft, GRIP_CENTRE));

@@ -31,7 +31,24 @@
       if (a.componentType === 5121) return new Uint8Array(bin.buffer, bin.byteOffset + off0, n);
       throw new Error('unsupported accessor');
     };
-    return { json, accessor };
+    const imageBytes = (i) => {
+      const img = json.images[i], v = json.bufferViews[img.bufferView];
+      const off0 = v.byteOffset || 0;
+      return bin.subarray(off0, off0 + v.byteLength);
+    };
+    return { json, accessor, imageBytes };
+  }
+
+  function loadTexture(bytes) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+      new THREE.TextureLoader().load(url, tex => {
+        tex.flipY = false;
+        if (THREE.sRGBEncoding) tex.encoding = THREE.sRGBEncoding;
+        tex.needsUpdate = true;
+        resolve(tex);
+      }, undefined, reject);
+    });
   }
 
   function create(canvas) {
@@ -40,6 +57,7 @@
     let renderer;
     try { renderer = new THREE.WebGLRenderer({ canvas, antialias: true }); } catch (e) { return null; }
     renderer.setPixelRatio(Math.min(2, root.devicePixelRatio || 1));
+    if (THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
     renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0b100e);
@@ -137,7 +155,7 @@
     function loadHuman() {
       if (!root.fetch) return;
       fetch('models/human.glb').then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(buf => {
-        const { json, accessor } = parseGlb(buf);
+        const { json, accessor, imageBytes } = parseGlb(buf);
         const boneList = [];
         const nodes = json.nodes;
         const boneNodes = json.skins[0].joints;
@@ -160,38 +178,66 @@
         const skeleton = new THREE.Skeleton(boneList);
 
         const prims = json.meshes[0].primitives;
-        const pos = accessor(prims[0].attributes.POSITION);
-        const nrm = accessor(prims[0].attributes.NORMAL);
-        const jnt = accessor(prims[0].attributes.JOINTS_0);
-        const wgt = accessor(prims[0].attributes.WEIGHTS_0);
-        const skinIdx = new Float32Array(jnt.length); for (let i = 0; i < jnt.length; i++) skinIdx[i] = jnt[i];
-        prims.forEach((prim, pi) => {
-          const geo = new THREE.BufferGeometry();
-          geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-          geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
-          geo.setAttribute('skinIndex', new THREE.BufferAttribute(skinIdx, 4));
-          geo.setAttribute('skinWeight', new THREE.BufferAttribute(wgt, 4));
-          geo.setIndex(new THREE.BufferAttribute(accessor(prim.indices), 1));
-          const col = json.materials[prim.material].pbrMetallicRoughness.baseColorFactor;
-          const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(col[0], col[1], col[2]), roughness: pi ? 0.3 : 0.62, metalness: 0, skinning: true });
-          const mesh = new THREE.SkinnedMesh(geo, mat);
-          mesh.castShadow = true; mesh.frustumCulled = false;
-          arm.add(mesh); mesh.bind(skeleton);
-          bind.meshes = bind.meshes || []; bind.meshes.push(mesh);
-          if (!pi) human = mesh;
+        const texJobs = prims.map(prim => {
+          const mat = json.materials[prim.material] || {};
+          const pbr = mat.pbrMetallicRoughness || {};
+          const texInfo = pbr.baseColorTexture;
+          if (!texInfo || !json.textures) return Promise.resolve(null);
+          const src = json.textures[texInfo.index].source;
+          return loadTexture(imageBytes(src));
         });
-        human = human || arm;
-        bind.arm = arm; bind.root = rootBone; bind.skeleton = skeleton;
-        bind.pos = {};
-        const held = body.position.clone();
-        body.position.set(0, 0, 0);
-        body.updateMatrixWorld(true);
-        skeleton.calculateInverses();
-        for (const b of boneList) { const p = new THREE.Vector3(); b.getWorldPosition(p); bind.pos[b.name] = p.clone(); }
-        body.position.copy(held);
-        body.updateMatrixWorld(true);
-        ready = true;
-        if (lastDraw) update(lastDraw.tr, lastDraw.i, lastDraw.u, lastDraw.opts);
+        Promise.all(texJobs).then(textures => {
+          bind.meshes = [];
+          prims.forEach((prim, pi) => {
+            const pos = accessor(prim.attributes.POSITION);
+            const nrm = accessor(prim.attributes.NORMAL);
+            const jnt = accessor(prim.attributes.JOINTS_0);
+            const wgt = accessor(prim.attributes.WEIGHTS_0);
+            const skinIdx = new Float32Array(jnt.length); for (let i = 0; i < jnt.length; i++) skinIdx[i] = jnt[i];
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+            geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+            geo.setAttribute('skinIndex', new THREE.BufferAttribute(skinIdx, 4));
+            geo.setAttribute('skinWeight', new THREE.BufferAttribute(wgt, 4));
+            if (prim.attributes.TEXCOORD_0 != null) {
+              geo.setAttribute('uv', new THREE.BufferAttribute(accessor(prim.attributes.TEXCOORD_0), 2));
+            }
+            geo.setIndex(new THREE.BufferAttribute(accessor(prim.indices), 1));
+            const src = json.materials[prim.material] || {};
+            const pbr = src.pbrMetallicRoughness || {};
+            const col = pbr.baseColorFactor || [0.76, 0.57, 0.46, 1];
+            const mat = new THREE.MeshStandardMaterial({
+              color: new THREE.Color(col[0], col[1], col[2]),
+              map: textures[pi] || null,
+              roughness: pbr.roughnessFactor == null ? 0.7 : pbr.roughnessFactor,
+              metalness: 0,
+              skinning: true,
+              side: src.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+              transparent: false,
+              alphaTest: src.alphaMode === 'MASK' ? (src.alphaCutoff || 0.35) : 0
+            });
+            const mesh = new THREE.SkinnedMesh(geo, mat);
+            mesh.name = src.name || '';
+            mat.name = src.name || '';
+            mesh.castShadow = src.name !== 'Hair' && src.name !== 'Brows';
+            mesh.frustumCulled = false;
+            arm.add(mesh); mesh.bind(skeleton);
+            bind.meshes.push(mesh);
+            if (src.name === 'Skin') human = mesh;
+          });
+          if (!human) human = bind.meshes[0];
+          bind.arm = arm; bind.root = rootBone; bind.skeleton = skeleton;
+          bind.pos = {};
+          const held = body.position.clone();
+          body.position.set(0, 0, 0);
+          body.updateMatrixWorld(true);
+          skeleton.calculateInverses();
+          for (const b of boneList) { const p = new THREE.Vector3(); b.getWorldPosition(p); bind.pos[b.name] = p.clone(); }
+          body.position.copy(held);
+          body.updateMatrixWorld(true);
+          ready = true;
+          if (lastDraw) update(lastDraw.tr, lastDraw.i, lastDraw.u, lastDraw.opts);
+        }).catch(() => { ready = false; });
       }).catch(() => { ready = false; });
     }
     loadHuman();

@@ -67,7 +67,7 @@ for (const pose of [up, side, toward, openFace, closedFace, camOpen, camClosed])
 }
 
 const held = P.poseFromHand(handPose([1, 0.15, 0.1], [0, 0, 1]));
-near(held.shaft, [1, 0.15, 0.1], 25, 'fallback shaft follows the forearm and hand');
+near(held.shaft, [1, 0.15, 0.1], 25, 'fallback shaft follows the hand and forearm');
 assert.ok(!held.measured);
 const heldGrip = Math.hypot(held.grip[0] - 0.2, held.grip[1] - 1.0, held.grip[2] - 0.1);
 assert.ok(heldGrip < 0.12, 'fallback grip should sit in the palm');
@@ -99,6 +99,16 @@ for (const [name, angle] of [['up', -Math.PI / 2], ['side', 0], ['down', Math.PI
   assert.ok(hit.found, name + ' paddle should be found, conf=' + hit.conf);
   assert.ok(angOff(hit.angle, angle) < 0.4, name + ' finder angle off by ' + angOff(hit.angle, angle).toFixed(2));
   assert.ok(hit.length > 20, name + ' finder should report a length');
+}
+
+// A horizontal court line beside the hand must not beat the paddle leaving the hand.
+{
+  const img = blank(W, H, 40);
+  paintPaddle(img, W, H, hx, hy, Math.PI / 2, 70, 28, 210);
+  for (let x = 20; x < 220; x++) for (let y = hy - 2; y <= hy + 2; y++) img[y * W + x] = 200;
+  const hit = P.findFrame(img, W, H, { hx, hy, torso: 70, ex: hx, ey: hy - 40 });
+  assert.ok(hit.found, 'paddle beside a court line should still be found');
+  assert.ok(angOff(hit.angle, Math.PI / 2) < 0.45, 'court line pulled the angle to ' + hit.angle.toFixed(2));
 }
 
 console.log('paddle-pose.test.js passed');

@@ -29,7 +29,7 @@ three.js, the fonts, and the human mesh are bundled with the page.
 | `figure.js` | Skinned 3D human, paddle, court, and hand-path trail, drawn with the bundled three.js. |
 | `paddle.js` | Browser paddle finder. Uses the tracked hand as a prior and marks each frame measured or estimated. |
 | `court.js` | Court-line check and player placement from the feet in the video. |
-| `models/human.glb` | Skinned human mesh built from the MakeHuman CC0 base mesh, rig, and weights. See `models/LICENSE.txt`. |
+| `models/human.glb` | Skinned human mesh built from the MakeHuman CC0 base mesh, rig, weights, and CC0 clothes, hair, eyes, and brows. See `models/LICENSE.txt`. |
 | `vendor/three.min.js` | three.js r128, MIT. |
 | `fonts/` | Barlow Condensed and Public Sans, SIL Open Font License 1.1. |
 | `mp/` | MediaPipe Pose (legacy `@mediapipe/pose` 0.5, Apache 2.0). The binary model files are stored as base64 text (`*.b64.txt`) and decoded by `app.js` at start-up. |
@@ -44,10 +44,12 @@ three.js, the fonts, and the human mesh are bundled with the page.
    33 picture landmarks and 33 world landmarks (metres, hip-centred).
 2. Golf: a coarse first pass finds the swing, then a second pass re-reads only the swing in
    fine steps. Pickleball: the clip is read at about 30 samples a second, up to 60 seconds.
-3. For pickleball, each sampled frame is also searched for the paddle near the tracked hand.
-   The result is smoothed over time. The picture angle is lifted into the 3D figure with y
-   flipped (picture y points down) and with depth from the apparent length. The grip is seated
-   in the palm. A frame with no confident paddle follows the hand and forearm.
+3. For pickleball, each sampled frame is searched for the paddle near each tracked hand.
+   The search uses colour and local contrast, and it does not walk back up the forearm.
+   The result is smoothed over time. The paddle is drawn on the hand chosen for the stroke.
+   The picture angle is lifted into the 3D figure with y flipped (picture y points down) and
+   with depth from the apparent length. The grip is seated in the palm. A frame with no
+   confident paddle follows the hand more than the forearm.
 4. `SwingLab.analyze()` in `analysis.js` returns swings with phases (setup, top, impact,
    finish, or start, contact, finish), metrics, tips, and a degrees-per-frame series for 30
    joint movements.
@@ -67,10 +69,11 @@ three.js, the fonts, and the human mesh are bundled with the page.
   checked in Node and in a headless browser against the rendered 3D orientation.
 - The skinned human is turned to the tracked shoulders and the mesh wrist is driven to the
   tracked wrist, so the paddle grip can sit in the visible hand.
-- A public-domain pickleball clip was decoded offline into still frames. Pose ran on those
-  frames, but the paddle finder locked onto a horizontal cue that did not follow the visible
-  paddle. That clip does not yet confirm real-video paddle placement. No real-person video is
-  stored in the repo.
+- A public-domain pickleball clip was decoded offline into still frames. On frames where the
+  paddle hangs down or swings up and to the side, the detected cue follows the visible paddle
+  and the 3D paddle, seen from the video camera, points the same way. Some motion-blurred
+  frames still pick the wrong direction. The clip has a second person in view, and a fresh
+  pose pass can lock onto that person. No real-person video is stored in the repo.
 
 ## Known limits
 
@@ -88,7 +91,8 @@ three.js, the fonts, and the human mesh are bundled with the page.
 - Stroke names (drive, dink, volley) are guessed from hand speed and are inconsistent.
 - Angle sizes have not been compared against any reference measurement.
 - The human mesh is a generic adult body driven by the tracked joints. It is not a scan of
-  the person in the video.
+  the person in the video. The clothes are a simple shirt, shorts, socks, and shoes. The
+  shorts are low-poly and can look stiff, and the shoes are plain.
 
 ## What is measured and what is estimated
 
@@ -102,7 +106,7 @@ three.js, the fonts, and the human mesh are bundled with the page.
 
 ## Licences
 
-- Human mesh: MakeHuman CC0 1.0. See `models/LICENSE.txt`.
+- Human mesh, clothes, hair, eyes, and brows: MakeHuman CC0 1.0. See `models/LICENSE.txt`.
 - three.js: MIT.
 - Barlow Condensed and Public Sans: SIL Open Font License 1.1.
 - MediaPipe Pose: Apache 2.0.
