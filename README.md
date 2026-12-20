@@ -1,6 +1,6 @@
-# Swing path analyzer
+# Stroke Lab 3D
 
-A web page that analyses golf swings and pickleball strokes from a phone video. The video is
+A 3D mechanics breakdown of golf swings and pickleball strokes from a phone video. The video is
 processed in the browser; nothing is uploaded.
 
 It tracks the body with MediaPipe Pose, finds the swing or strokes, draws the hand path over
