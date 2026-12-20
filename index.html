@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swing path analyzer</title>
+<meta name="claude:search" content="A swing analysis tool for golf and pickleball. Pick a video of a swing from your phone and the page tracks your body, draws the hand path over the video, and reports tempo, rotation, arm and wrist angles, head movement and stroke metrics with coaching tips. A 3D mannequin of the swing, with a paddle for pickleball, can be turned to view it from any side, and a table lists flexion, extension, rotation and pronation for each joint. The video is analysed on the device and is not uploaded. Similar to a golf swing analyzer or stroke coach app.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Public+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{ /* layout: one phone-width column; setup, then stage, then numbers, then tips */
+  --paper:#eef1ec; --card:#fbfcfa; --ink:#14231c; --muted:#56655d; --line:#d3dad4;
+  --pine:#1c5b45; --on-pine:#f4f8f5; --work:#b4472f; --good:#1c6b4a;
+  --display:"Barlow Condensed","Arial Narrow",sans-serif; --body:"Public Sans",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--paper:#0f1714;--card:#17211d;--ink:#e6ece7;--muted:#9aaba1;--line:#2a3832;--pine:#7fcfae;--on-pine:#0d1612;--work:#ef9179;--good:#7fcfae}}
+:root[data-theme="dark"]{color-scheme:dark;--paper:#0f1714;--card:#17211d;--ink:#e6ece7;--muted:#9aaba1;--line:#2a3832;--pine:#7fcfae;--on-pine:#0d1612;--work:#ef9179;--good:#7fcfae}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--paper);color:var(--ink);font:400 16px/1.5 var(--body);-webkit-text-size-adjust:100%}
+main{max-width:640px;margin:0 auto;padding:20px 16px 48px;display:flex;flex-direction:column;gap:20px}
+h1,h2{font-family:var(--display);font-weight:600;line-height:1.1;margin:0;text-wrap:balance}
+h2{font-size:22px;letter-spacing:.01em}
+button,label.btn{font:600 15px var(--body);cursor:pointer}
+:focus-visible{outline:3px solid var(--pine);outline-offset:2px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+
+<style>
+header h1{font-size:34px}
+header p{margin:6px 0 0;color:var(--muted);max-width:52ch}
+</style>
+<header>
+  <h1>Swing path analyzer</h1>
+  <p>Pick a video of a golf swing or pickleball strokes. Your body is tracked on this device and the video is not uploaded anywhere.</p>
+</header>
+
+<style>
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:14px}
+fieldset{border:0;padding:0;margin:0;min-width:0}
+legend{padding:0;font-size:13px;color:var(--muted);margin-bottom:6px}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg input{position:absolute;opacity:0;pointer-events:none}
+.seg label{flex:1;text-align:center;padding:10px 8px;font-weight:600;font-size:15px;cursor:pointer;border-left:1px solid var(--line)}
+.seg label:first-of-type{border-left:0}
+.seg input:checked+label{background:var(--pine);color:var(--on-pine)}
+.seg input:focus-visible+label{outline:3px solid var(--pine);outline-offset:-3px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:400px){.row{grid-template-columns:1fr}}
+label.btn{display:block;text-align:center;background:var(--pine);color:var(--on-pine);padding:14px;border-radius:8px;font-size:16px}
+#file{position:absolute;opacity:0;width:1px;height:1px}
+#file:focus-visible+label{outline:3px solid var(--ink);outline-offset:2px}
+.check{display:flex;gap:8px;align-items:center;font-size:15px}
+.check input{width:18px;height:18px;accent-color:var(--pine)}
+.check input[type=number]{width:72px;height:auto;padding:6px 8px;font:inherit;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+.check{flex-wrap:wrap}
+.film{margin:0;padding-left:18px;color:var(--muted);font-size:14px}
+#msg{background:color-mix(in srgb,var(--work) 12%,var(--card));border:1px solid var(--work);border-radius:8px;padding:10px 12px;font-size:15px}
+</style>
+<section class="card" aria-label="Set up">
+  <fieldset><legend>Sport</legend>
+    <div class="seg"><input type="radio" name="sport" id="sportGolf" value="golf" checked><label for="sportGolf">Golf</label><input type="radio" name="sport" id="sportPickle" value="pickleball"><label for="sportPickle">Pickleball</label></div>
+  </fieldset>
+  <div class="row">
+    <fieldset><legend>You play (pickleball finds this itself)</legend>
+      <div class="seg"><input type="radio" name="hand" id="handRight" value="right" checked><label for="handRight">Right-handed</label><input type="radio" name="hand" id="handLeft" value="left"><label for="handLeft">Left-handed</label></div>
+    </fieldset>
+    <fieldset id="viewField"><legend>Camera angle</legend>
+      <div class="seg"><input type="radio" name="view" id="viewFace" value="face" checked><label for="viewFace">Facing you</label><input type="radio" name="view" id="viewDtl" value="dtl"><label for="viewDtl">Down the line</label></div>
+    </fieldset>
+  </div>
+  <label class="check" id="slowRow"><input type="checkbox" id="slowmo"> This is a slow-motion video</label>
+  <label class="check" id="startRow" hidden>Start at <input type="number" id="startAt" min="0" step="1" value="0" inputmode="numeric"> seconds into the video (12 seconds are analysed)</label>
+  <div><input type="file" id="file" accept="video/*"><label class="btn" for="file" id="fileLabel">Choose a video</label></div>
+  <ul class="film">
+    <li>Keep the phone still on a tripod or against a bag, with your whole body in view.</li>
+    <li>Film in slow motion or at 60 frames per second if your phone allows it.</li>
+    <li>Golf: one swing per clip, up to a minute long. Pickleball: any length, with one player in view.</li>
+  </ul>
+</section>
+
+<style>
+#badge{align-self:flex-start;font-size:13px;font-weight:600;padding:3px 10px;border-radius:99px;border:1px solid var(--line);color:var(--muted)}
+#stage{position:relative;background:#0b100e;border-radius:10px;overflow:hidden;margin:0 auto;width:100%}
+#stage video,#stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#stage canvas{pointer-events:none}
+#busy{position:absolute;left:0;right:0;bottom:0;padding:10px 12px;background:rgba(11,16,14,.82);color:#e6ece7;font-size:14px;display:flex;gap:10px;align-items:center}
+#busy progress{flex:1;height:8px;accent-color:#d7e23a}
+#busy button{background:none;border:1px solid #7d8a83;color:#e6ece7;border-radius:6px;padding:4px 10px}
+.transport{display:flex;gap:10px;align-items:center}
+#play{background:var(--pine);color:var(--on-pine);border:0;border-radius:8px;padding:10px 0;width:76px;flex:none}
+#scrub{flex:1;min-width:0;accent-color:var(--pine)}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chips button{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:99px;padding:7px 14px}
+.chips button[aria-pressed="true"]{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.rates{max-width:220px}
+.rates label{padding:7px 4px;font-size:14px}
+.hint{font-size:13px;color:var(--muted);align-self:center}
+#stage.three canvas{pointer-events:auto;touch-action:pan-y;cursor:grab}
+#paddleNote{font-size:13px;color:var(--muted);margin:0}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--muted);margin:0;padding:0;list-style:none}
+.legend i{display:inline-block;width:18px;height:4px;border-radius:2px;vertical-align:middle;margin-right:6px}
+</style>
+<section class="card" aria-label="Playback">
+  <span id="badge">Example data, not your video</span>
+  <div id="msg" role="alert" hidden></div>
+  <fieldset><legend>Show</legend>
+    <div class="seg"><input type="radio" name="stageView" id="showVideo" value="video" checked><label for="showVideo" id="showVideoLabel">Video overlay</label><input type="radio" name="stageView" id="show3d" value="3d"><label for="show3d">3D figure</label></div>
+  </fieldset>
+  <div id="stage">
+    <video id="vid" playsinline muted preload="auto" hidden></video>
+    <canvas id="overlay"></canvas>
+    <canvas id="three" hidden></canvas>
+    <div id="busy" hidden><span id="busyText">Starting body tracking</span><progress id="prog" max="1" value="0"></progress><button type="button" id="cancel">Cancel</button></div>
+  </div>
+  <div class="chips" id="viewAngles" aria-label="Viewing angle" hidden><button type="button" data-yaw="0" data-pitch="8">Front</button><button type="button" data-yaw="90" data-pitch="8">Side</button><button type="button" data-yaw="180" data-pitch="8">Behind</button><button type="button" data-yaw="0" data-pitch="80">Above</button><span class="hint">Drag the figure to turn it</span></div>
+  <div class="transport">
+    <button type="button" id="play">Play</button>
+    <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Position in clip">
+  </div>
+  <div class="chips" id="swingList" aria-label="Strokes found" hidden></div>
+  <div class="chips" id="phases" aria-label="Jump to a position"></div>
+  <fieldset><legend>Playback speed</legend>
+    <div class="seg rates"><input type="radio" name="rate" id="rate025" value="0.25"><label for="rate025">¼</label><input type="radio" name="rate" id="rate05" value="0.5" checked><label for="rate05">½</label><input type="radio" name="rate" id="rate1" value="1"><label for="rate1">Full</label></div>
+  </fieldset>
+  <ul class="legend" id="legend"></ul>
+  <p id="paddleNote" hidden>The paddle on the 3D figure is posed from your hand position. It is an estimate, not a measurement.</p>
+</section>
+
+<style>
+#metrics{display:flex;flex-direction:column;gap:16px}
+#metrics h3{font:600 14px var(--body);color:var(--muted);margin:0 0 8px;text-transform:none}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media (max-width:400px){.grid{grid-template-columns:1fr}}
+.m{border:1px solid var(--line);border-left-width:4px;border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.m.good{border-left-color:var(--good)} .m.work{border-left-color:var(--work)}
+.m .k{font-size:13px;color:var(--muted)}
+.m .v{font:600 28px/1.1 var(--display);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.m .s{font-size:12px;font-weight:600} .m.good .s{color:var(--good)} .m.work .s{color:var(--work)}
+.m .n{font-size:12.5px;color:var(--muted);line-height:1.35}
+#tips{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px}
+.fine{font-size:13px;color:var(--muted);margin:0}
+</style>
+<section class="card" id="secMetrics" aria-label="Measurements">
+  <h2 id="metricsTitle">Measurements</h2>
+  <div id="metrics"></div>
+</section>
+<style>
+#jointChart{width:100%;height:150px;display:block;border:1px solid var(--line);border-radius:8px}
+#jointName{font-weight:600;margin:0}
+.scroll{overflow-x:auto}
+#angles{border-collapse:collapse;width:100%;font-size:13.5px;font-variant-numeric:tabular-nums}
+#angles th,#angles td{padding:7px 4px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+#angles th:first-child,#angles td:first-child{text-align:left;white-space:normal;min-width:118px}
+#angles thead th{font-weight:600;color:var(--muted);font-size:12.5px}
+#angles tr.group th{text-align:left;font:600 14px var(--body);color:var(--ink);padding-top:14px;border-bottom:2px solid var(--line)}
+#angles tbody tr.jr{cursor:pointer}
+#angles tr.sel td{background:color-mix(in srgb,var(--pine) 14%,transparent)}
+#angles td.now{font-weight:600}
+#angles .rough{color:var(--muted)}
+</style>
+<section class="card" id="secAngles" aria-label="Joint movements">
+  <h2>Joint movements</h2>
+  <p class="fine">Degrees for each joint through the swing. "Now" follows the playback position. Tap a row to chart it and light up that part on the 3D figure. Rows marked ≈ rely on small hand and foot points and are the least reliable.</p>
+  <p id="jointName"></p>
+  <canvas id="jointChart"></canvas>
+  <div class="scroll"><table id="angles"><thead></thead><tbody></tbody></table></div>
+</section>
+<section class="card" id="secTips" aria-label="Coaching tips">
+  <h2>What to work on</h2>
+  <ol id="tips"></ol>
+  <p class="fine">Angles and speeds are estimates from one camera, so treat them as guides. Target ranges are common coaching rules of thumb and do not suit every player. Wrist and forearm readings are the least reliable. The ball and the club or paddle are not tracked in this version.</p>
+</section>
+
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="mp/pose.js"></script>
+<script src="analysis.js"></script>
+<script src="figure.js"></script>
+<script src="app.js"></script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

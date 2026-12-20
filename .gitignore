@@ -1,0 +1,6 @@
+*.mp4
+*.mov
+*.MOV
+node_modules/
+.DS_Store
+__pycache__/
