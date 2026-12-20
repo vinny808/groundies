@@ -9,8 +9,16 @@ Built from the MakeHuman base mesh, default skeleton, and skin weights:
 These assets are dedicated to the public domain under CC0 1.0.
 Copyright holders at the CC0 release: Data Collection AB, Joel Palmius, Jonas Hauquier.
 
-The GLB keeps the body and eye meshes and the MakeHuman rig. It is driven in the
-browser by the tracked joints. No MakeHuman program code is included.
+The GLB keeps the body mesh and the MakeHuman rig, dressed with these CC0 assets:
+  shirt: Elvaerwyn, crude male t-shirt, CC0
+  shorts: Cortu Johnstone, jean shorts, CC0
+  socks: Joel Palmius, crude high socks, CC0
+  shoes: MakeHuman system shoes05, CC0
+  hair: MakeHuman system short02, CC0
+  eyebrows: MakeHuman system eyebrow006, CC0
+  eyes: MakeHuman system low-poly eyes and brown eye texture, CC0
+
+The figure is driven in the browser by the tracked joints. No MakeHuman program code is included.
 
 three.js (vendor/three.min.js) is MIT licensed.
 Barlow Condensed and Public Sans (fonts/) are licensed under the SIL Open Font License 1.1.
