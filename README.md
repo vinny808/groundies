@@ -65,8 +65,11 @@ three.js, the fonts, and the human mesh are bundled with the page.
 - The paddle finder, smoothing, and court placement are covered by Node tests on synthetic
   pictures. Known paddle poses (up, to the side, toward the camera, face open and closed) are
   checked in Node and in a headless browser against the rendered 3D orientation.
-- A public-domain pickleball clip was decoded locally. Headless playback stopped after a few
-  frames, so that clip was not used as a full measured-paddle check. No real-person video is
+- The skinned human is turned to the tracked shoulders and the mesh wrist is driven to the
+  tracked wrist, so the paddle grip can sit in the visible hand.
+- A public-domain pickleball clip was decoded offline into still frames. Pose ran on those
+  frames, but the paddle finder locked onto a horizontal cue that did not follow the visible
+  paddle. That clip does not yet confirm real-video paddle placement. No real-person video is
   stored in the repo.
 
 ## Known limits
