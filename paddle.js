@@ -64,6 +64,59 @@
   /* Hand prior in working-picture pixels. torso is the shoulder-to-hip length in the same pixels.
      Optional elbow (ex, ey) stops the search walking back up the arm. Optional rgba lets the
      search use colour, which separates a paddle from a court line or a shirt edge. */
+  function isPinkEdge(c) {
+    return c && c[0] > 150 && c[2] > 90 && c[0] > c[1] + 40 && c[2] > c[1] + 15;
+  }
+  function isPaddleFace(c) {
+    if (!c) return false;
+    const mx = Math.max(c[0], c[1], c[2]), mn = Math.min(c[0], c[1], c[2]);
+    return mx < 165 && mn > 55 && mx - mn < 32;
+  }
+
+  /* Remeasure the visible outline along a found shaft. A face toward the camera is wide
+     and shows the face colour inside a coloured edge. An edge-on face is a thin strip. */
+  function outlineAlong(gray, rgb, w, h, hx, hy, ang, U) {
+    const dx = Math.cos(ang), dy = Math.sin(ang), nx = -dy, ny = dx;
+    const widths = [], spans = [];
+    let far = 0, miss = 0, seen = false, edgeRows = 0, faceRows = 0;
+    for (let r = 0.08 * U; r <= 1.2 * U; r += 2) {
+      const cx = hx + dx * r, cy = hy + dy * r;
+      let left = 0, right = 0, edge = 0, face = 0, contrast = 0;
+      const bg = pix(gray, rgb, w, h, cx + nx * 0.34 * U, cy + ny * 0.34 * U);
+      for (let k = -0.32 * U; k <= 0.32 * U; k += 1) {
+        const v = pix(gray, rgb, w, h, cx + nx * k, cy + ny * k);
+        if (!v) continue;
+        const pink = rgb && isPinkEdge(v);
+        const facePx = rgb && isPaddleFace(v);
+        const hit = pink || facePx || (bg && cdist(v, bg) > 34);
+        if (!hit) continue;
+        if (k < left) left = k;
+        if (k > right) right = k;
+        if (pink) edge++;
+        else if (facePx) face++;
+        else contrast++;
+      }
+      const span = right - left;
+      if (span >= 3 && (edge + face + contrast) >= 4) {
+        seen = true; miss = 0; far = r;
+        if (r > 0.22 * U) { widths.push(span); spans.push(r); }
+        if (edge >= 2) edgeRows++;
+        if (face >= 3) faceRows++;
+      } else if (seen && ++miss > 3) break;
+      else if (!seen && r > 0.36 * U) break;
+    }
+    if (!seen || widths.length < 4) return null;
+    widths.sort((a, b) => a - b);
+    const width = widths[Math.floor(widths.length / 2)];
+    const length = far;
+    const aspect = width / Math.max(1, length);
+    // Wide face, or a coloured rim around a visible face: the face is toward the camera.
+    let open = clamp((aspect - 0.16) / 0.36, 0, 1);
+    if (edgeRows >= 4 && faceRows >= 3 && aspect > 0.34) open = Math.max(open, 0.82);
+    if (aspect < 0.22 && faceRows < 2) open = Math.min(open, 0.22);
+    return { length, width, open, aspect, clear: edgeRows >= 3 || widths.length >= 6 };
+  }
+
   function findFrame(gray, w, h, prior) {
     const hx = prior.hx, hy = prior.hy, U = Math.max(12, prior.torso || 40);
     const rgb = prior.rgba || null;
@@ -143,8 +196,16 @@
       if (Math.abs(angDiff2(fit, best.ang)) < 0.45) ang = fit;
       if (far > length * 0.7) length = far;
     }
-    const aspect = width / Math.max(1, length);
-    const open = Math.max(0, Math.min(1, aspect / (PADDLE_WID / PADDLE_LEN)));
+    let aspect = width / Math.max(1, length);
+    let open = Math.max(0, Math.min(1, aspect / (PADDLE_WID / PADDLE_LEN)));
+    const outline = outlineAlong(gray, rgb, w, h, hx, hy, ang, U);
+    if (outline && outline.clear) {
+      // The first walk can stop on the dark face. The outline keeps the full length and width.
+      if (outline.length > length) length = outline.length;
+      width = outline.width;
+      aspect = width / Math.max(1, length);
+      open = outline.open;
+    }
     const conf = Math.max(0, Math.min(1, (best.score - 16) / 36));
     const found = best.ended && best.score >= 20;
     return {
@@ -239,6 +300,23 @@
     return { knuckles, handDir, forearm, palm: palmNormal(hand) };
   }
 
+  function faceTowardCamera(shaft, palm) {
+    let face = perp([0, 0, 1], shaft);
+    if (len(face) < 1e-4) face = perp(palm, shaft);
+    if (len(face) < 1e-5) face = [0, 0, 1];
+    face = unit(face);
+    if (face[2] < 0) face = scale(face, -1);
+    return face;
+  }
+  function faceEdgeOn(shaft, palm) {
+    let face = cross(shaft, [0, 0, 1]);
+    if (len(face) < 1e-4) face = perp(palm, shaft);
+    if (len(face) < 1e-5) face = [1, 0, 0];
+    face = unit(face);
+    if (dot(face, palm) < 0) face = scale(face, -1);
+    return face;
+  }
+
   function faceFromShaft(shaft, faceOn, palm) {
     const cam = [0, 0, 1];
     let towardCam = perp(cam, shaft);
@@ -301,9 +379,16 @@
     const depthMag = Math.sqrt(Math.max(0, 1 - inPlane * inPlane));
     const toward = ax.forearm[2] * 0.7 + ax.handDir[2] * 0.3;
     const depthSign = toward >= 0 ? 1 : -1;
-    const shaft = pictureShaft(meas.angle || 0, inPlane, depthSign * depthMag);
+    let shaft = pictureShaft(meas.angle || 0, inPlane, depthSign * depthMag);
     const faceOn = meas.open == null ? 0.7 : meas.open;
-    const face = faceFromShaft(shaft, faceOn, ax.palm);
+    const aspect = meas.width && meas.length ? meas.width / Math.max(1, meas.length) : 0;
+    // A wide outline means the face is toward the camera, so the shaft is not pointing at it.
+    // Do not invent depth from a short walk, and do not let the palm turn that face edge-on.
+    if (faceOn >= 0.6 && aspect >= 0.32) shaft = pictureShaft(meas.angle || 0, 1, 0);
+    const thin = aspect > 0 && aspect < 0.24 && faceOn <= 0.35;
+    const face = faceOn >= 0.55 ? faceTowardCamera(shaft, ax.palm)
+      : thin ? faceEdgeOn(shaft, ax.palm)
+      : faceFromShaft(shaft, faceOn, ax.palm);
     const palm = add(hand.wrist, scale(ax.handDir, PALM_ALONG));
     const origin = sub(palm, scale(shaft, GRIP_CENTRE));
     return packPose(origin, shaft, face, true);

@@ -449,6 +449,47 @@
         if (vid.requestVideoFrameCallback) vid.requestVideoFrameCallback((now, meta) => resolve(meta.mediaTime));
         else vid.addEventListener('timeupdate', () => resolve(vid.currentTime), { once: true });
       });
+      let lastPersonX = null;
+      const torsoOf = (lm) => Math.hypot((lm[11].x + lm[12].x) / 2 - (lm[23].x + lm[24].x) / 2, (lm[11].y + lm[12].y) / 2 - (lm[23].y + lm[24].y) / 2);
+      const personScore = (lm) => {
+        if (!lm) return -1e9;
+        const cx = (lm[11].x + lm[12].x + lm[23].x + lm[24].x) / 4;
+        let score = torsoOf(lm) * 3 - Math.abs(cx - 0.5);
+        if (lastPersonX != null) score -= Math.abs(cx - lastPersonX) * 1.4;
+        return score;
+      };
+      const sendPose = (image) => new Promise((res, rej) => { onPose = res; p.send({ image }).catch(rej); });
+      const cropPose = async (x0, x1) => {
+        const sx = Math.round(W * x0), sw = Math.max(2, Math.round(W * (x1 - x0)));
+        work.width = sw; work.height = H;
+        wctx.drawImage(vid, sx, 0, sw, H, 0, 0, sw, H);
+        const [lm, wl] = await sendPose(work);
+        onPose = null;
+        if (!lm) return null;
+        const mapped = lm.map(q => ({ x: (sx + q.x * sw) / W, y: q.y, z: q.z * sw / W, visibility: q.visibility }));
+        return { lm: mapped, wl };
+      };
+      // MediaPipe Pose returns one person. On this kind of clip it can lock onto the
+      // player in the background. Prefer the larger person, then the one nearer the centre
+      // or the previous frame, which is usually the player holding the paddle up front.
+      const readPerson = async () => {
+        const full = await sendPose(vid);
+        onPose = null;
+        const cands = [];
+        if (full[0]) cands.push({ lm: full[0], wl: full[1] });
+        const cx = full[0] ? (full[0][23].x + full[0][24].x) / 2 : 0.5;
+        const jumped = lastPersonX != null && Math.abs(cx - lastPersonX) > 0.16;
+        if (!full[0] || lastPersonX == null || jumped || torsoOf(full[0]) < 0.18) {
+          for (const span of [[0, 0.74], [0.26, 1]]) {
+            const hit = await cropPose(span[0], span[1]);
+            if (hit) cands.push(hit);
+          }
+        }
+        let best = null;
+        for (const c of cands) if (!best || personScore(c.lm) > personScore(best.lm)) best = c;
+        if (best) lastPersonX = (best.lm[23].x + best.lm[24].x) / 2;
+        return best ? [best.lm, best.wl] : [null, null];
+      };
       const sampleSeek = async (t0, t1, step, label, onFrame) => {
         const n = Math.max(2, Math.floor((t1 - t0) / step)), frames = [], world = [], times = [];
         const copy = a => a ? a.map(q => ({ x: q.x, y: q.y, z: q.z, visibility: q.visibility })) : null;
@@ -456,8 +497,7 @@
           if (st.cancel) throw new Error('cancelled');
           const t = t0 + i * step;
           if (Math.abs(vid.currentTime - t) > 1e-3 || vid.seeking) { vid.currentTime = t; await once(vid, 'seeked', null, 3000); }
-          const [lm, wl] = await new Promise((res, rej) => { onPose = res; p.send({ image: vid }).catch(rej); });
-          onPose = null;
+          const [lm, wl] = await readPerson();
           frames.push(copy(lm)); world.push(lm ? copy(wl) : null); times.push(vid.currentTime || t);
           if (onFrame) onFrame(lm, frames.length - 1);
           $('prog').value = (i + 1) / n; $('busyText').textContent = `${label}: frame ${i + 1} of ${n}`;
@@ -477,8 +517,7 @@
             if (st.cancel) { vid.pause(); throw new Error('cancelled'); }
             const mediaT = await nextVideoFrame();
             if (mediaT + 1e-3 < nextT) continue;
-            const [lm, wl] = await new Promise((res, rej) => { onPose = res; p.send({ image: vid }).catch(rej); });
-            onPose = null;
+            const [lm, wl] = await readPerson();
             frames.push(copy(lm)); world.push(lm ? copy(wl) : null); times.push(mediaT);
             if (onFrame) onFrame(lm, frames.length - 1);
             nextT += step;
