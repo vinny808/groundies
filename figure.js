@@ -92,21 +92,21 @@
 
     const trailGeo = new THREE.BufferGeometry(), trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ vertexColors: true }));
     trail.frustumCulled = false; scene.add(trail);
-    let trailCount = 0, feetY = 0.9, view = { yaw: 0.5, pitch: 0.14 }, lit = null, place = { x: 0, z: 0 };
+    let trailCount = 0, feetY = 0.9, view = { yaw: 0.5, pitch: 0.14 }, lit = null, place = { x: 0, z: 0 }, lastPaddle = null;
     let trailPts = [], trailCols = [];
     let human = null, bones = {}, bind = {}, ready = false, lastDraw = null;
 
     const v = () => new THREE.Vector3();
     const Y = new THREE.Vector3(0, 1, 0);
 
-    function setView(yaw, pitch) {
-      view = { yaw, pitch };
+    function setView(yaw, pitch, dist) {
+      view = { yaw, pitch, dist: dist || view.dist };
       const wide = cam.aspect > 1.25;
-      const dist = wide ? 6.2 : 6.8, cp = Math.cos(pitch);
+      const d = view.dist || (wide ? 3.6 : 3.9), cp = Math.cos(pitch);
       cam.fov = wide ? 36 : 34; cam.updateProjectionMatrix();
       const tx = place.x, tz = place.z;
-      cam.position.set(tx + Math.sin(yaw) * cp * dist, 1.05 + Math.sin(pitch) * dist, tz + Math.cos(yaw) * cp * dist);
-      cam.up.set(0, 1, 0); cam.lookAt(tx, 0.85, tz);
+      cam.position.set(tx + Math.sin(yaw) * cp * d, 1.05 + Math.sin(pitch) * d, tz + Math.cos(yaw) * cp * d);
+      cam.up.set(0, 1, 0); cam.lookAt(tx, 0.95, tz);
     }
     function resize(w, h) { renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }
     function setTrail(points, colors, floorY) {
@@ -214,10 +214,37 @@
       body.updateMatrixWorld(true);
     }
 
+    function worldOf(bone) {
+      const p = new THREE.Vector3(); bone.getWorldPosition(p); return p;
+    }
+    function reachArm(side, elbowTarget, wristTarget) {
+      const upper = bones['upperarm01.' + side], mid = bones['lowerarm01.' + side], end = bones['wrist.' + side];
+      if (!upper || !mid || !end) return;
+      body.updateMatrixWorld(true);
+      const a = worldOf(upper), b = worldOf(mid), c = worldOf(end);
+      const lab = Math.max(1e-4, a.distanceTo(b)), lcb = Math.max(1e-4, c.distanceTo(b));
+      const toTarget = wristTarget.clone().sub(a);
+      let dist = toTarget.length() || 1e-4;
+      const maxd = lab + lcb - 1e-3, mind = Math.abs(lab - lcb) + 1e-3;
+      dist = Math.min(maxd, Math.max(mind, dist));
+      const dir = toTarget.normalize();
+      let pole = elbowTarget.clone().sub(a);
+      pole.addScaledVector(dir, -pole.dot(dir));
+      if (pole.lengthSq() < 1e-8) pole = new THREE.Vector3().crossVectors(dir, Y);
+      if (pole.lengthSq() < 1e-8) pole = new THREE.Vector3(1, 0, 0);
+      pole.normalize();
+      const cosA = Math.max(-1, Math.min(1, (lab * lab + dist * dist - lcb * lcb) / (2 * lab * dist)));
+      const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+      const elbowPos = a.clone().addScaledVector(dir, cosA * lab).addScaledVector(pole, sinA * lab);
+      aim(bones['upperarm01.' + side], bones['upperarm02.' + side], elbowPos);
+      aim(bones['upperarm02.' + side], bones['lowerarm01.' + side], elbowPos);
+      aim(bones['lowerarm01.' + side], bones['lowerarm02.' + side], wristTarget);
+      aim(bones['lowerarm02.' + side], bones['wrist.' + side], wristTarget);
+    }
     function poseHuman(G) {
       if (!ready || !bind.arm) return;
       const arm = bind.arm;
-      arm.position.set(0, 0, 0); arm.rotation.set(0, 0, 0); arm.scale.set(1, 1, 1);
+      arm.position.set(0, 0, 0); arm.quaternion.identity(); arm.scale.set(1, 1, 1);
       bind.skeleton.bones.forEach(b => { b.quaternion.identity(); });
       arm.updateMatrixWorld(true);
 
@@ -227,9 +254,27 @@
       const tracked = hip.distanceTo(sh) || 0.5;
       const bindTorso = (bind.pos.spine01 && bind.pos.root) ? Math.abs(bind.pos.spine01.y - bind.pos.root.y) : 0.38;
       const s = tracked / Math.max(0.2, bindTorso);
-      arm.scale.setScalar(1);
-      const rootBind = bind.pos.root || new THREE.Vector3();
-      arm.position.set(hip.x - body.position.x - rootBind.x, hip.y - body.position.y - rootBind.y, hip.z - body.position.z - rootBind.z);
+      arm.scale.setScalar(s);
+
+      // Match the mesh facing to the tracked shoulders. Bind right-shoulder is on -X, and the
+      // mesh faces +Z. Tracked landmark 12 is the player's right shoulder.
+      const up = sh.clone().sub(hip); if (up.lengthSq() < 1e-8) up.set(0, 1, 0); else up.normalize();
+      const right = G(12).clone().sub(G(11)); right.addScaledVector(up, -right.dot(up));
+      if (right.lengthSq() < 1e-8) right.set(1, 0, 0); else right.normalize();
+      const forward = G(0).clone().sub(sh);
+      forward.addScaledVector(up, -forward.dot(up)).addScaledVector(right, -forward.dot(right));
+      if (forward.lengthSq() < 1e-8) forward.crossVectors(right, up);
+      forward.normalize();
+      const trackedBasis = new THREE.Matrix4().makeBasis(right, up, forward);
+      // Bind mesh: person's right runs toward -X, up is +Y, face is +Z.
+      const bindBasis = new THREE.Matrix4().makeBasis(new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1));
+      const align = trackedBasis.multiply(bindBasis.invert());
+      arm.quaternion.setFromRotationMatrix(align);
+
+      arm.position.set(0, 0, 0);
+      body.updateMatrixWorld(true);
+      const rootNow = worldOf(bind.root);
+      arm.position.set(hip.x - rootNow.x, hip.y - rootNow.y, hip.z - rootNow.z);
       body.updateMatrixWorld(true);
       if (bind.meshes) for (const mesh of bind.meshes) mesh.bind(bind.skeleton);
 
@@ -240,14 +285,8 @@
       aim(bones.neck01, bones.neck02, head.clone().lerp(sh, 0.35));
       aim(bones.neck02, bones.neck03, head.clone().lerp(sh, 0.15));
       aim(bones.neck03, bones.head, head);
-      const aimArm = (side, shJ, elJ, wrJ) => {
-        const shoulder = G(shJ), elbow = G(elJ), wrist = G(wrJ);
-        aim(bones['upperarm01.' + side], bones['upperarm02.' + side], shoulder.clone().lerp(elbow, 0.5));
-        aim(bones['upperarm02.' + side], bones['lowerarm01.' + side], elbow);
-        aim(bones['lowerarm01.' + side], bones['lowerarm02.' + side], elbow.clone().lerp(wrist, 0.55));
-        aim(bones['lowerarm02.' + side], bones['wrist.' + side], wrist);
-      };
-      aimArm('L', 11, 13, 15); aimArm('R', 12, 14, 16);
+      reachArm('L', G(13), G(15));
+      reachArm('R', G(14), G(16));
       const leg = (side, hp, kn, an) => {
         const hipJ = G(hp), knee = G(kn), ankle = G(an);
         aim(bones['upperleg01.' + side], bones['upperleg02.' + side], hipJ.clone().lerp(knee, 0.5));
@@ -294,33 +333,45 @@
       const side = opts.paddle;
       paddle.visible = side === 0 || side === 1;
       faceTick.visible = false;
+      lastPaddle = null;
       if (paddle.visible) {
-        const wr = G(side === 0 ? 15 : 16), ix = G(side === 0 ? 19 : 20), pk = G(side === 0 ? 17 : 18);
-        const hz2 = new THREE.Vector3().addVectors(ix, pk).multiplyScalar(0.5).sub(wr).normalize();
-        const hx2 = new THREE.Vector3().subVectors(ix, pk); hx2.addScaledVector(hz2, -hx2.dot(hz2)).normalize();
-        const hy2 = new THREE.Vector3().crossVectors(hz2, hx2);
-        const meas = tr.paddle && tr.paddle.found && tr.paddle.found[i];
-        if (meas && root.PaddleTrack) {
-          const grip = [wr.x, wr.y, wr.z];
-          const lifted = PaddleTrack.lift({ angle: tr.paddle.angle[i], length: 40, open: tr.paddle.open[i] }, grip, 0.01);
-          // Use the measured picture angle for the shaft in the figure's horizontal plane, and the measured openness for the face.
-          const ang = tr.paddle.angle[i];
-          const pz = new THREE.Vector3(Math.cos(ang), -Math.sin(ang) * 0.15, Math.sin(ang) * 0.35).normalize();
-          const open = tr.paddle.open[i];
-          const py = new THREE.Vector3(-Math.sin(ang) * open, Math.cos(ang) * 0.2 + (1 - open), Math.cos(ang) * open).normalize();
-          py.addScaledVector(pz, -py.dot(pz)).normalize();
-          const px = new THREE.Vector3().crossVectors(py, pz).normalize();
-          paddle.scale.setScalar(1.15);
-          paddle.position.copy(wr).addScaledVector(pz, 0.02); orient(paddle, px, py, pz);
-          faceTick.position.copy(paddle.position).addScaledVector(pz, 0.22);
-          faceTick.setDirection(py); faceTick.visible = true;
+        const wrJ = side === 0 ? 15 : 16, elJ = side === 0 ? 13 : 14, ixJ = side === 0 ? 19 : 20, pkJ = side === 0 ? 17 : 18;
+        const wr = G(wrJ), el = G(elJ), ix = G(ixJ), pk = G(pkJ);
+        const hand = {
+          wrist: [wr.x, wr.y, wr.z], elbow: [el.x, el.y, el.z],
+          index: [ix.x, ix.y, ix.z], pinky: [pk.x, pk.y, pk.z]
+        };
+        const torsoM = G(11).distanceTo(G(23)) || 0.5;
+        const metresPerPx = torsoM / Math.max(1, tr.torso || 1);
+        const measOn = tr.paddle && tr.paddle.found && (tr.paddle.found[i] || (u > 0.5 && tr.paddle.found[j2]));
+        let pose;
+        if (measOn && root.PaddleTrack) {
+          const src = tr.paddle.found[i] ? i : j2;
+          const ang = tr.paddle.angle[src];
+          const length = tr.paddle.length ? tr.paddle.length[src] : torsoM / metresPerPx * 0.8;
+          pose = PaddleTrack.poseFromMeasure({
+            angle: ang, length, width: tr.paddle.width ? tr.paddle.width[src] : length * 0.5, open: tr.paddle.open[src]
+          }, hand, metresPerPx);
+        } else if (root.PaddleTrack) {
+          pose = PaddleTrack.poseFromHand(hand);
         } else {
-          const pz = new THREE.Vector3().copy(hx2).multiplyScalar(0.82).addScaledVector(hz2, 0.57).normalize();
-          const py = new THREE.Vector3().copy(hy2); py.addScaledVector(pz, -py.dot(pz)).normalize();
-          const px = new THREE.Vector3().crossVectors(py, pz);
-          paddle.scale.setScalar(1.15);
-          paddle.position.copy(wr).addScaledVector(hz2, 0.06).addScaledVector(pz, -0.07); orient(paddle, px, py, pz);
+          const hz2 = new THREE.Vector3().addVectors(ix, pk).multiplyScalar(0.5).sub(wr).normalize();
+          pose = { origin: [wr.x, wr.y, wr.z], shaft: [hz2.x, hz2.y, hz2.z], face: [0, 1, 0], across: [1, 0, 0], measured: false };
         }
+        const px = new THREE.Vector3(pose.across[0], pose.across[1], pose.across[2]);
+        const py = new THREE.Vector3(pose.face[0], pose.face[1], pose.face[2]);
+        const pz = new THREE.Vector3(pose.shaft[0], pose.shaft[1], pose.shaft[2]);
+        paddle.scale.setScalar(1);
+        paddle.position.set(pose.origin[0], pose.origin[1], pose.origin[2]);
+        orient(paddle, px, py, pz);
+        faceTick.position.copy(paddle.position).addScaledVector(pz, 0.22);
+        faceTick.setDirection(py); faceTick.visible = true;
+        lastPaddle = {
+          origin: pose.origin.slice(), grip: (pose.grip || pose.origin).slice(),
+          shaft: pose.shaft.slice(), face: pose.face.slice(), across: pose.across.slice(),
+          measured: !!pose.measured,
+          worldOrigin: [pose.origin[0] + place.x, pose.origin[1], pose.origin[2] + place.z]
+        };
       }
       trailGeo.setDrawRange(0, Math.max(0, Math.min(trailCount, opts.trailUpTo || 0)));
       trail.visible = (opts.trailUpTo || 0) > 1;
@@ -329,7 +380,40 @@
       renderer.render(scene, cam);
     }
     setView(view.yaw, view.pitch);
-    return { update, setView, resize, setTrail, highlight, ready: () => ready };
+    function paddlePose() {
+      if (!paddle.visible || !lastPaddle) return lastPaddle;
+      const shaft = new THREE.Vector3(0, 0, 1).applyQuaternion(paddle.quaternion);
+      const face = new THREE.Vector3(0, 1, 0).applyQuaternion(paddle.quaternion);
+      const across = new THREE.Vector3(1, 0, 0).applyQuaternion(paddle.quaternion);
+      return {
+        origin: [paddle.position.x, paddle.position.y, paddle.position.z],
+        grip: [paddle.position.x + shaft.x * 0.065, paddle.position.y + shaft.y * 0.065, paddle.position.z + shaft.z * 0.065],
+        shaft: [shaft.x, shaft.y, shaft.z],
+        face: [face.x, face.y, face.z],
+        across: [across.x, across.y, across.z],
+        measured: lastPaddle.measured,
+        worldOrigin: [paddle.position.x + place.x, paddle.position.y, paddle.position.z + place.z]
+      };
+    }
+    function frameView(yaw, pitch) {
+      const pose = paddlePose();
+      const tx = place.x + (pose ? pose.grip[0] * 0.35 : 0);
+      const ty = pose ? Math.max(1.05, pose.grip[1]) : 1.05;
+      const tz = place.z + (pose ? pose.grip[2] * 0.35 : 0);
+      const dist = 3.8, cp = Math.cos(pitch || 0.06);
+      cam.position.set(tx + Math.sin(yaw) * cp * dist, ty + Math.sin(pitch || 0.06) * dist, tz + Math.cos(yaw) * cp * dist);
+      cam.up.set(0, 1, 0); cam.lookAt(tx, ty, tz);
+      renderer.render(scene, cam);
+    }
+    function meshPoint(name) {
+      const bone = bones[name];
+      if (!bone) return null;
+      body.updateMatrixWorld(true);
+      const p = new THREE.Vector3(); bone.getWorldPosition(p);
+      return [p.x - body.position.x, p.y - body.position.y, p.z - body.position.z];
+    }
+    function meshWrist(side) { return meshPoint(side === 0 ? 'wrist.L' : 'wrist.R'); }
+    return { update, setView, resize, setTrail, highlight, ready: () => ready, paddlePose, frameView, meshWrist, meshPoint };
   }
   root.Figure = { create };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

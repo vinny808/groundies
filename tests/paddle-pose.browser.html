@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<title>Paddle pose browser check</title>
+<style>
+  body { margin: 0; background: #0b100e; color: #e6ece7; font: 14px sans-serif; }
+  #row { display: flex; gap: 8px; padding: 8px; align-items: flex-start; }
+  canvas { background: #111; width: 380px; height: 520px; }
+  pre { display: none; }
+</style>
+</head>
+<body>
+<div id="row">
+  <canvas id="overlay" width="380" height="520"></canvas>
+  <canvas id="front" width="380" height="520"></canvas>
+  <canvas id="side" width="380" height="520"></canvas>
+</div>
+<pre id="out">running</pre>
+<script src="vendor/three.min.js"></script>
+<script src="analysis.js"></script>
+<script src="paddle.js"></script>
+<script src="court.js"></script>
+<script src="figure.js"></script>
+<script>
+const out = document.getElementById('out');
+function fail(msg) { out.textContent = 'FAIL ' + msg; document.title = 'FAIL'; }
+function ang(a, b) {
+  const d = a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+  return Math.acos(Math.max(-1, Math.min(1, d / ((Math.hypot(...a) * Math.hypot(...b)) || 1)))) * 180 / Math.PI;
+}
+function dist(a, b) { return Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]); }
+function figToWorld(p, feetY) { return { x: p[0], y: feetY - p[1], z: -p[2], visibility: 0.95 }; }
+
+/* Pose the right arm so the forearm continues into the paddle, and keep picture joints in step. */
+function setArm(track, i, along, palm) {
+  const feetY = track.feetY || 0.9;
+  const n = Math.hypot(...along) || 1, u = along.map(v => v / n);
+  let across = [palm[1]*u[2] - palm[2]*u[1], palm[2]*u[0] - palm[0]*u[2], palm[0]*u[1] - palm[1]*u[0]];
+  const cl = Math.hypot(...across) || 1; across = across.map(v => v / cl);
+  const shoulder = [0.20, 1.28, -0.04];
+  const elbow = [shoulder[0] + u[0]*0.24, shoulder[1] + u[1]*0.24, shoulder[2] + u[2]*0.24];
+  const wrist = [elbow[0] + u[0]*0.22, elbow[1] + u[1]*0.22, elbow[2] + u[2]*0.22];
+  const index = [wrist[0] + u[0]*0.08 + across[0]*0.03, wrist[1] + u[1]*0.08 + across[1]*0.03, wrist[2] + u[2]*0.08 + across[2]*0.03];
+  const pinky = [wrist[0] + u[0]*0.075 - across[0]*0.03, wrist[1] + u[1]*0.075 - across[1]*0.03, wrist[2] + u[2]*0.075 - across[2]*0.03];
+  const putW = (j, p) => { const w = figToWorld(p, feetY); track.w[j].x[i] = w.x; track.w[j].y[i] = w.y; track.w[j].z[i] = w.z; };
+  putW(12, shoulder); putW(14, elbow); putW(16, wrist); putW(20, index); putW(18, pinky);
+  // Picture: x right, y down. Map figure x/y into the 1280x720 example frame.
+  const pic = (p) => ({ x: 640 + p[0] * 220, y: 430 - (p[1] - 0.85) * 220 });
+  const putP = (j, p) => { const q = pic(p); if (track.joints[j]) { track.joints[j].x[i] = q.x; track.joints[j].y[i] = q.y; } };
+  putP(12, shoulder); putP(14, elbow); putP(16, wrist);
+  return { shoulder, elbow, wrist, index, pinky, pic };
+}
+
+function setPaddle(track, spec) {
+  const T = track.T;
+  const paddle = {
+    angle: new Float64Array(T), open: new Float64Array(T), conf: new Float64Array(T),
+    found: new Uint8Array(T), x: new Float64Array(T), y: new Float64Array(T),
+    length: new Float64Array(T), width: new Float64Array(T)
+  };
+  for (let q = 0; q < T; q++) {
+    paddle.found[q] = 1; paddle.angle[q] = spec.angle; paddle.open[q] = spec.open;
+    paddle.length[q] = spec.length; paddle.width[q] = spec.length * (spec.open > 0.5 ? 0.48 : 0.16);
+    paddle.conf[q] = 0.85;
+  }
+  track.paddle = paddle;
+}
+
+function paintOverlay(track, i, spec) {
+  const cv = document.getElementById('overlay'), ctx = cv.getContext('2d');
+  ctx.fillStyle = '#101614'; ctx.fillRect(0, 0, cv.width, cv.height);
+  const feetY = track.feetY || 0.9;
+  const fig = j => [track.w[j].x[i], feetY - track.w[j].y[i], -track.w[j].z[i]];
+  const X = p => 190 + p[0] * 175;
+  const Y = p => 300 - (p[1] - 0.15) * 175;
+  ctx.strokeStyle = '#e7efe8'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+  for (const [a, b] of [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]]) {
+    const p = fig(a), q = fig(b);
+    ctx.beginPath(); ctx.moveTo(X(p), Y(p)); ctx.lineTo(X(q), Y(q)); ctx.stroke();
+  }
+  const wr = fig(16);
+  const hx = X(wr), hy = Y(wr);
+  const len = 78, wid = spec.open > 0.5 ? 36 : 12;
+  const dx = Math.cos(spec.angle), dy = Math.sin(spec.angle), nx = -dy, ny = dx;
+  ctx.fillStyle = 'rgba(215,226,58,.30)'; ctx.strokeStyle = '#d7e23a'; ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(hx + dx*8 + nx*wid/2, hy + dy*8 + ny*wid/2);
+  ctx.lineTo(hx + dx*len + nx*wid/2, hy + dy*len + ny*wid/2);
+  ctx.lineTo(hx + dx*len - nx*wid/2, hy + dy*len - ny*wid/2);
+  ctx.lineTo(hx + dx*8 - nx*wid/2, hy + dy*8 - ny*wid/2);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#d7e23a'; ctx.font = '15px sans-serif';
+  ctx.fillText('Video overlay: ' + spec.name, 10, 20);
+}
+
+function start() {
+  const clip = SwingLab.synthPickle({ fps: 30 });
+  const res = SwingLab.analyze({ ...clip, sport: 'pickleball', hand: 'right' });
+  if (res.error) throw new Error(res.error);
+  const track = res.track;
+  track.place = { x: new Float64Array(track.T), z: new Float64Array(track.T), source: 'feet' };
+  const front = Figure.create(document.getElementById('front'));
+  const side = Figure.create(document.getElementById('side'));
+  if (!front || !side) throw new Error('WebGL figure missing');
+  front.resize(380, 520); side.resize(380, 520);
+  const go = () => run(track, front, side);
+  if (front.ready() && side.ready()) go();
+  else {
+    let n = 0;
+    const t = setInterval(() => { if ((front.ready() && side.ready()) || ++n > 50) { clearInterval(t); go(); } }, 50);
+  }
+}
+function run(track, front, side) {
+try {
+  const i = Math.min(20, track.T - 1);
+  const mpp = 0.5 / track.torso;
+  const full = PaddleTrack.PADDLE_LEN / mpp;
+  const cases = [
+    { name: 'up-face-on', angle: -Math.PI/2, length: full, open: 0.9, along: [0,1,0], palm: [0,0,1], shaft: [0,1,0], face: [0,0,1] },
+    { name: 'side-face-on', angle: 0, length: full, open: 0.9, along: [1,0,0], palm: [0,0,1], shaft: [1,0,0], face: [0,0,1] },
+    { name: 'side-open', angle: 0, length: full, open: 0.12, along: [1,0,0], palm: [0,1,0], shaft: [1,0,0], face: [0,1,0] },
+    { name: 'side-closed', angle: 0, length: full, open: 0.12, along: [1,0,0], palm: [0,-1,0], shaft: [1,0,0], face: [0,-1,0] },
+    { name: 'toward-camera', angle: 0, length: full * 0.14, open: 0.25, along: [0,0,1], palm: [0,1,0], shaft: [0,0,1], face: [0,1,0] }
+  ];
+  const wanted = new URLSearchParams(location.search).get('case') || 'side-face-on';
+  const summary = [];
+  for (const c of cases) {
+    const arm = setArm(track, i, c.along, c.palm);
+    setPaddle(track, c);
+    front.update(track, i, 0, { paddle: 1, trailUpTo: 0 }); front.frameView(0, 0.06);
+    const p = front.paddlePose();
+    const mesh = front.meshWrist(1);
+    if (!p || !mesh) throw new Error('missing pose for ' + c.name);
+    const feetY = track.feetY || 0.9;
+    const tracked = [track.w[16].x[i], feetY - track.w[16].y[i], -track.w[16].z[i]];
+    summary.push({
+      name: c.name,
+      shaft: p.shaft.map(v => +v.toFixed(3)),
+      face: p.face.map(v => +v.toFixed(3)),
+      shaftErr: +ang(p.shaft, c.shaft).toFixed(1),
+      faceErr: +ang(p.face, c.face).toFixed(1),
+      meshWristErr: +dist(mesh, tracked).toFixed(3),
+      gripToMesh: +dist(p.grip, mesh).toFixed(3)
+    });
+  }
+  const spec = cases.find(c => c.name === wanted) || cases[1];
+  const arm = setArm(track, i, spec.along, spec.palm);
+  setPaddle(track, spec);
+  // Front view looks the same way as the video camera: from +Z toward the player.
+  front.update(track, i, 0, { paddle: 1, trailUpTo: 0 }); front.frameView(0, 0.06);
+  side.update(track, i, 0, { paddle: 1, trailUpTo: 0 }); side.frameView(Math.PI / 2, 0.06);
+  paintOverlay(track, i, spec);
+  const shown = front.paddlePose();
+  const octx = document.getElementById('overlay').getContext('2d');
+  octx.fillStyle = '#d7e23a';
+  octx.fillText('3D shaft ' + shown.shaft.map(v => v.toFixed(2)).join(','), 10, 40);
+  octx.fillText('3D face ' + shown.face.map(v => v.toFixed(2)).join(','), 10, 58);
+  octx.fillText('Front = video camera, side = 90 deg', 10, 76);
+
+  const problems = [];
+  for (const row of summary) {
+    if (row.shaftErr > 22) problems.push(row.name + ' shaft ' + row.shaftErr);
+    if (row.faceErr > 28) problems.push(row.name + ' face ' + row.faceErr);
+    if (row.meshWristErr > 0.04) problems.push(row.name + ' mesh wrist ' + row.meshWristErr);
+    if (row.gripToMesh > 0.12) problems.push(row.name + ' grip off hand ' + row.gripToMesh);
+  }
+  out.textContent = (problems.length ? 'FAIL ' : 'PASS ') + JSON.stringify({ summary, problems }, null, 2);
+  document.title = problems.length ? 'FAIL' : 'PASS';
+} catch (e) {
+  fail(e && e.message ? e.message : String(e));
+}
+}
+try { start(); } catch (e) { fail(e && e.message ? e.message : String(e)); }
+</script>
+</body>
+</html>

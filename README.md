@@ -33,7 +33,7 @@ three.js, the fonts, and the human mesh are bundled with the page.
 | `vendor/three.min.js` | three.js r128, MIT. |
 | `fonts/` | Barlow Condensed and Public Sans, SIL Open Font License 1.1. |
 | `mp/` | MediaPipe Pose (legacy `@mediapipe/pose` 0.5, Apache 2.0). The binary model files are stored as base64 text (`*.b64.txt`) and decoded by `app.js` at start-up. |
-| `tests/` | Node checks with pass/fail assertions: `node tests/analysis.test.js`, `node tests/joint-angles.test.js`, `node tests/paddle-court.test.js`. |
+| `tests/` | Node checks with pass/fail assertions: `node tests/analysis.test.js`, `node tests/joint-angles.test.js`, `node tests/paddle-court.test.js`, `node tests/paddle-pose.test.js`. `tests/paddle-pose.browser.html` checks the rendered 3D paddle. |
 | `experiments/` | Earlier club and paddle trackers. They were not reliable enough to ship; `paddle.js` replaces them. |
 | `tools/build_human_glb.py` | Rebuilds `models/human.glb` from the MakeHuman CC0 source files. Not needed to run the page. |
 
@@ -45,7 +45,9 @@ three.js, the fonts, and the human mesh are bundled with the page.
 2. Golf: a coarse first pass finds the swing, then a second pass re-reads only the swing in
    fine steps. Pickleball: the clip is read at about 30 samples a second, up to 60 seconds.
 3. For pickleball, each sampled frame is also searched for the paddle near the tracked hand.
-   The result is smoothed over time. A frame with no confident paddle falls back to the hand pose.
+   The result is smoothed over time. The picture angle is lifted into the 3D figure with y
+   flipped (picture y points down) and with depth from the apparent length. The grip is seated
+   in the palm. A frame with no confident paddle follows the hand and forearm.
 4. `SwingLab.analyze()` in `analysis.js` returns swings with phases (setup, top, impact,
    finish, or start, contact, finish), metrics, tips, and a degrees-per-frame series for 30
    joint movements.
@@ -61,17 +63,25 @@ three.js, the fonts, and the human mesh are bundled with the page.
   posed test figures.
 - The example swing and the example pickleball strokes render as a skinned 3D human.
 - The paddle finder, smoothing, and court placement are covered by Node tests on synthetic
-  pictures. Real paddle and court footage was not available for this change.
+  pictures. Known paddle poses (up, to the side, toward the camera, face open and closed) are
+  checked in Node and in a headless browser against the rendered 3D orientation.
+- The skinned human is turned to the tracked shoulders and the mesh wrist is driven to the
+  tracked wrist, so the paddle grip can sit in the visible hand.
+- A public-domain pickleball clip was decoded offline into still frames. Pose ran on those
+  frames, but the paddle finder locked onto a horizontal cue that did not follow the visible
+  paddle. That clip does not yet confirm real-video paddle placement. No real-person video is
+  stored in the repo.
 
 ## Known limits
 
 - Shoulder and hip rotation read low: the tracker loses the far shoulder as the player turns.
 - Wrist, forearm, shoulder-rotation and ankle readings rely on small hand and foot points
   and are rough.
-- The paddle face is measured only when the video shows a clear paddle near the hand. Otherwise
-  the paddle is estimated from the hand, and the page says so.
-- A single camera cannot fully separate paddle depth from face angle. Face direction is shown
-  from the apparent width and shaft direction, and stays an estimate in depth.
+- The paddle shaft is measured only when the video shows a clear paddle near the hand. Otherwise
+  the paddle follows the hand and forearm, and the page says so.
+- A single camera cannot fully separate paddle depth from face angle. Depth comes from apparent
+  length, signed by the forearm. Face open or closed uses the palm when the face is edge-on.
+  The overlay draws the detected paddle so the picture cue can be compared with the 3D pose.
 - Court lines are used only when several long lines are found. Many phone clips do not show
   enough of the court, so the player is placed from the feet in the picture.
 - No golf club tracking and no ball tracking.
@@ -83,8 +93,9 @@ three.js, the fonts, and the human mesh are bundled with the page.
 ## What is measured and what is estimated
 
 - Body joints come from MediaPipe Pose.
-- The paddle is measured from the picture when the finder is confident, and estimated from the
-  hand on other frames.
+- The paddle shaft is measured from the picture when the finder is confident, and taken from the
+  hand and forearm on other frames. Face tilt still uses the palm, because one camera does not
+  show which way an edge-on face is rolled.
 - Court position comes from the feet in the picture. Court lines are a supporting check, not a
   full court calibration.
 - The 3D body is the tracked joints driving a rigged mesh. Depth still comes from one camera.
