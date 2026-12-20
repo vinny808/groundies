@@ -28,6 +28,9 @@
     const res = SwingLab.analyze(Object.assign({}, st.input, { sport, hand: pick('hand'), view: pick('view'), slowmo: $('slowmo').checked }));
     if (res.track && window.CourtPlace) res.track.place = CourtPlace.placeTrack(res.track, st.input && st.input.court);
     if (res.track && st.input && st.input.paddle) res.track.paddle = st.input.paddle;
+    else if (res.track && sport !== 'golf' && window.PaddleTrack && st.mode === 'example') {
+      res.track.paddle = PaddleTrack.synthFromTrack(res.track, (res.handUsed || pick('hand')) === 'left' ? 0 : 1);
+    }
     st.result = res; st.swing = 0;
     if (res.error) { say(res.error); renderEmpty(); return; }
     say(res.swings.length ? '' : res.reason);
@@ -164,11 +167,13 @@
     const note = $('paddleNote'), court = $('courtNote');
     if (!on) { note.hidden = true; if (court) court.hidden = true; return; }
     const tr = st.result && st.result.track, i = tr ? sampleAt(tr, st.t).i : 0;
-    const measured = !!(tr && tr.paddle && tr.paddle.found && tr.paddle.found[i]);
+    const measured = !!(tr && tr.paddle && tr.paddle.found && tr.paddle.found[i] && !tr.paddle.example);
     note.hidden = false;
     note.textContent = measured
-      ? 'Paddle measured from the video. The face direction follows the paddle seen in this frame.'
-      : 'Paddle estimated from the hand. The face was not clear enough to measure in this frame.';
+      ? 'Paddle measured from the video. The shaft follows the paddle in this frame, and the face uses the seen width plus the hand.'
+      : (tr && tr.paddle && tr.paddle.example)
+        ? 'Example paddle, seated in the hand and lined up with the forearm. This is not a measurement from a video.'
+        : 'Paddle estimated from the hand and forearm. The face was not clear enough to measure in this frame.';
     if (court) {
       court.hidden = false;
       const src = tr && tr.place && tr.place.source;
@@ -285,6 +290,51 @@
         ctx.beginPath(); ctx.arc(h.x[q] * k, h.y[q] * k, lw * 1.6, 0, 7); ctx.fill(); ctx.stroke();
       }
     }
+    drawPaddleOverlay(tr, i, u, k, res);
+  }
+  function drawPaddleOverlay(tr, i, u, k, res) {
+    if (pick('sport') === 'golf' || !tr.paddle) return;
+    const j2 = Math.min(i + 1, tr.T - 1);
+    const found = tr.paddle.found[i] || (u > 0.5 && tr.paddle.found[j2]);
+    const src = tr.paddle.found[i] ? i : j2;
+    const side = (res.handUsed || pick('hand')) === 'left' ? 0 : 1;
+    const wr = side === 0 ? 15 : 16, el = side === 0 ? 13 : 14;
+    const hx = (tr.joints[wr].x[i] * (1 - u) + tr.joints[wr].x[j2] * u) * k;
+    const hy = (tr.joints[wr].y[i] * (1 - u) + tr.joints[wr].y[j2] * u) * k;
+    let ang, length, width, measured = false;
+    if (found) {
+      ang = tr.paddle.angle[src];
+      length = (tr.paddle.length ? tr.paddle.length[src] : tr.torso * 0.8) * k;
+      width = (tr.paddle.width ? tr.paddle.width[src] : length / k * 0.45) * k;
+      measured = !tr.paddle.example;
+    } else if (tr.joints[el]) {
+      const ex = (tr.joints[el].x[i] * (1 - u) + tr.joints[el].x[j2] * u) * k;
+      const ey = (tr.joints[el].y[i] * (1 - u) + tr.joints[el].y[j2] * u) * k;
+      ang = Math.atan2(hy - ey, hx - ex);
+      length = tr.torso * 0.8 * k;
+      width = length * 0.45;
+    } else return;
+    const dx = Math.cos(ang), dy = Math.sin(ang), nx = -dy, ny = dx;
+    const tipX = hx + dx * length, tipY = hy + dy * length;
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.strokeStyle = measured ? '#d7e23a' : 'rgba(215,226,58,.7)';
+    ctx.fillStyle = measured ? 'rgba(215,226,58,.18)' : 'rgba(215,226,58,.08)';
+    ctx.lineWidth = Math.max(2, k * 2);
+    if (!measured) ctx.setLineDash([6, 5]);
+    const hw = Math.max(6, width / 2);
+    ctx.beginPath();
+    ctx.moveTo(hx + nx * hw * 0.35, hy + ny * hw * 0.35);
+    ctx.lineTo(hx + dx * length * 0.32 + nx * hw, hy + dy * length * 0.32 + ny * hw);
+    ctx.lineTo(tipX + nx * hw, tipY + ny * hw);
+    ctx.lineTo(tipX - nx * hw, tipY - ny * hw);
+    ctx.lineTo(hx + dx * length * 0.32 - nx * hw, hy + dy * length * 0.32 - ny * hw);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(tipX, tipY); ctx.stroke();
+    ctx.fillStyle = measured ? '#d7e23a' : '#fff';
+    ctx.beginPath(); ctx.arc(hx + dx * length * 0.55, hy + dy * length * 0.55, Math.max(3, k * 3), 0, 7); ctx.fill();
+    ctx.restore();
   }
 
   /* ---------- playback ---------- */
@@ -442,7 +492,14 @@
         if (!window.PaddleTrack || !lm) { paddleFrames.push({ found: false, conf: 0 }); return; }
         const g = grabGray();
         const torso = Math.hypot((lm[11].x + lm[12].x) / 2 - (lm[23].x + lm[24].x) / 2, (lm[11].y + lm[12].y) / 2 - (lm[23].y + lm[24].y) / 2) * g.h;
-        const tries = [15, 16].filter(j => lm[j]).map(j => PaddleTrack.findFrame(g.gray, g.w, g.h, { hx: lm[j].x * g.w, hy: lm[j].y * g.h, torso }));
+        const sx = g.w / W, sy = g.h / H, s = (sx + sy) / 2 || 1;
+        const tries = [15, 16].filter(j => lm[j]).map(j => {
+          const hit = PaddleTrack.findFrame(g.gray, g.w, g.h, { hx: lm[j].x * g.w, hy: lm[j].y * g.h, torso });
+          if (hit && hit.found) {
+            hit.x /= sx; hit.y /= sy; hit.length /= s; hit.width /= s; hit.hand = j;
+          }
+          return hit;
+        });
         tries.sort((a, b) => (b.conf || 0) - (a.conf || 0));
         paddleFrames.push(tries[0] || { found: false, conf: 0 });
       };

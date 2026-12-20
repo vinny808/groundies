@@ -92,7 +92,7 @@
 
     const trailGeo = new THREE.BufferGeometry(), trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ vertexColors: true }));
     trail.frustumCulled = false; scene.add(trail);
-    let trailCount = 0, feetY = 0.9, view = { yaw: 0.5, pitch: 0.14 }, lit = null, place = { x: 0, z: 0 };
+    let trailCount = 0, feetY = 0.9, view = { yaw: 0.5, pitch: 0.14 }, lit = null, place = { x: 0, z: 0 }, lastPaddle = null;
     let trailPts = [], trailCols = [];
     let human = null, bones = {}, bind = {}, ready = false, lastDraw = null;
 
@@ -294,33 +294,45 @@
       const side = opts.paddle;
       paddle.visible = side === 0 || side === 1;
       faceTick.visible = false;
+      lastPaddle = null;
       if (paddle.visible) {
-        const wr = G(side === 0 ? 15 : 16), ix = G(side === 0 ? 19 : 20), pk = G(side === 0 ? 17 : 18);
-        const hz2 = new THREE.Vector3().addVectors(ix, pk).multiplyScalar(0.5).sub(wr).normalize();
-        const hx2 = new THREE.Vector3().subVectors(ix, pk); hx2.addScaledVector(hz2, -hx2.dot(hz2)).normalize();
-        const hy2 = new THREE.Vector3().crossVectors(hz2, hx2);
-        const meas = tr.paddle && tr.paddle.found && tr.paddle.found[i];
-        if (meas && root.PaddleTrack) {
-          const grip = [wr.x, wr.y, wr.z];
-          const lifted = PaddleTrack.lift({ angle: tr.paddle.angle[i], length: 40, open: tr.paddle.open[i] }, grip, 0.01);
-          // Use the measured picture angle for the shaft in the figure's horizontal plane, and the measured openness for the face.
-          const ang = tr.paddle.angle[i];
-          const pz = new THREE.Vector3(Math.cos(ang), -Math.sin(ang) * 0.15, Math.sin(ang) * 0.35).normalize();
-          const open = tr.paddle.open[i];
-          const py = new THREE.Vector3(-Math.sin(ang) * open, Math.cos(ang) * 0.2 + (1 - open), Math.cos(ang) * open).normalize();
-          py.addScaledVector(pz, -py.dot(pz)).normalize();
-          const px = new THREE.Vector3().crossVectors(py, pz).normalize();
-          paddle.scale.setScalar(1.15);
-          paddle.position.copy(wr).addScaledVector(pz, 0.02); orient(paddle, px, py, pz);
-          faceTick.position.copy(paddle.position).addScaledVector(pz, 0.22);
-          faceTick.setDirection(py); faceTick.visible = true;
+        const wrJ = side === 0 ? 15 : 16, elJ = side === 0 ? 13 : 14, ixJ = side === 0 ? 19 : 20, pkJ = side === 0 ? 17 : 18;
+        const wr = G(wrJ), el = G(elJ), ix = G(ixJ), pk = G(pkJ);
+        const hand = {
+          wrist: [wr.x, wr.y, wr.z], elbow: [el.x, el.y, el.z],
+          index: [ix.x, ix.y, ix.z], pinky: [pk.x, pk.y, pk.z]
+        };
+        const torsoM = G(11).distanceTo(G(23)) || 0.5;
+        const metresPerPx = torsoM / Math.max(1, tr.torso || 1);
+        const measOn = tr.paddle && tr.paddle.found && (tr.paddle.found[i] || (u > 0.5 && tr.paddle.found[j2]));
+        let pose;
+        if (measOn && root.PaddleTrack) {
+          const src = tr.paddle.found[i] ? i : j2;
+          const ang = tr.paddle.angle[src];
+          const length = tr.paddle.length ? tr.paddle.length[src] : torsoM / metresPerPx * 0.8;
+          pose = PaddleTrack.poseFromMeasure({
+            angle: ang, length, width: tr.paddle.width ? tr.paddle.width[src] : length * 0.5, open: tr.paddle.open[src]
+          }, hand, metresPerPx);
+        } else if (root.PaddleTrack) {
+          pose = PaddleTrack.poseFromHand(hand);
         } else {
-          const pz = new THREE.Vector3().copy(hx2).multiplyScalar(0.82).addScaledVector(hz2, 0.57).normalize();
-          const py = new THREE.Vector3().copy(hy2); py.addScaledVector(pz, -py.dot(pz)).normalize();
-          const px = new THREE.Vector3().crossVectors(py, pz);
-          paddle.scale.setScalar(1.15);
-          paddle.position.copy(wr).addScaledVector(hz2, 0.06).addScaledVector(pz, -0.07); orient(paddle, px, py, pz);
+          const hz2 = new THREE.Vector3().addVectors(ix, pk).multiplyScalar(0.5).sub(wr).normalize();
+          pose = { origin: [wr.x, wr.y, wr.z], shaft: [hz2.x, hz2.y, hz2.z], face: [0, 1, 0], across: [1, 0, 0], measured: false };
         }
+        const px = new THREE.Vector3(pose.across[0], pose.across[1], pose.across[2]);
+        const py = new THREE.Vector3(pose.face[0], pose.face[1], pose.face[2]);
+        const pz = new THREE.Vector3(pose.shaft[0], pose.shaft[1], pose.shaft[2]);
+        paddle.scale.setScalar(1);
+        paddle.position.set(pose.origin[0], pose.origin[1], pose.origin[2]);
+        orient(paddle, px, py, pz);
+        faceTick.position.copy(paddle.position).addScaledVector(pz, 0.22);
+        faceTick.setDirection(py); faceTick.visible = true;
+        lastPaddle = {
+          origin: pose.origin.slice(), grip: (pose.grip || pose.origin).slice(),
+          shaft: pose.shaft.slice(), face: pose.face.slice(), across: pose.across.slice(),
+          measured: !!pose.measured,
+          worldOrigin: [pose.origin[0] + place.x, pose.origin[1], pose.origin[2] + place.z]
+        };
       }
       trailGeo.setDrawRange(0, Math.max(0, Math.min(trailCount, opts.trailUpTo || 0)));
       trail.visible = (opts.trailUpTo || 0) > 1;
@@ -329,7 +341,31 @@
       renderer.render(scene, cam);
     }
     setView(view.yaw, view.pitch);
-    return { update, setView, resize, setTrail, highlight, ready: () => ready };
+    function paddlePose() {
+      if (!paddle.visible || !lastPaddle) return lastPaddle;
+      const shaft = new THREE.Vector3(0, 0, 1).applyQuaternion(paddle.quaternion);
+      const face = new THREE.Vector3(0, 1, 0).applyQuaternion(paddle.quaternion);
+      const across = new THREE.Vector3(1, 0, 0).applyQuaternion(paddle.quaternion);
+      return {
+        origin: [paddle.position.x, paddle.position.y, paddle.position.z],
+        grip: [paddle.position.x + shaft.x * 0.065, paddle.position.y + shaft.y * 0.065, paddle.position.z + shaft.z * 0.065],
+        shaft: [shaft.x, shaft.y, shaft.z],
+        face: [face.x, face.y, face.z],
+        across: [across.x, across.y, across.z],
+        measured: lastPaddle.measured,
+        worldOrigin: [paddle.position.x + place.x, paddle.position.y, paddle.position.z + place.z]
+      };
+    }
+    function framePaddle() {
+      const pose = paddlePose();
+      if (!pose) return;
+      const t = pose.worldOrigin;
+      // Look from the side of the shaft so a paddle pointing at the video camera reads as foreshortened.
+      cam.position.set(t[0] + 0.72, t[1] + 0.22, t[2] + 0.18);
+      cam.up.set(0, 1, 0); cam.lookAt(t[0] + pose.shaft[0] * 0.12, t[1] + pose.shaft[1] * 0.12, t[2] + pose.shaft[2] * 0.12);
+      renderer.render(scene, cam);
+    }
+    return { update, setView, resize, setTrail, highlight, ready: () => ready, paddlePose, framePaddle };
   }
   root.Figure = { create };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

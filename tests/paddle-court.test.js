@@ -35,10 +35,11 @@ const sm = P.smoothTrack([
 assert.strictEqual(sm.found[0], 1);
 assert.ok(sm.found[2] === 1 && sm.angle[2] < 1.4, 'smoothing should pull a jump toward the previous angle');
 
-const lifted = P.lift({ angle: 0, length: 40, open: 0.9 }, [0, 1, 0], 0.01);
+const lifted = P.lift({ angle: 0, length: 80, open: 0.9 }, [0, 1, 0], 0.005);
 assert.ok(lifted.measured && lifted.shaft && lifted.face);
 const dot = lifted.shaft[0] * lifted.face[0] + lifted.shaft[1] * lifted.face[1] + lifted.shaft[2] * lifted.face[2];
 assert.ok(Math.abs(dot) < 0.15, 'face should stay roughly perpendicular to the shaft');
+assert.ok(lifted.shaft[0] > 0.9, 'a paddle pointing right in the picture should point right in the figure');
 
 // Court lines: a blank frame is not reliable. A drawn court is.
 const blankCourt = C.detectLines(blank(160, 120, 30), 160, 120);
