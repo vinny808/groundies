@@ -6,7 +6,7 @@
   const vid = $('vid'), cv = $('overlay'), ctx = cv.getContext('2d'), stage = $('stage');
   const COLORS = { back: '#d7e23a', down: '#ff7a59', follow: '#ffffff' };
   const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28]];
-  const MAX_SECONDS = 60, MAX_SAMPLES = 360, PICKLE_SECONDS = 12;
+  const MAX_SECONDS = 60, MAX_SAMPLES = 360, PICKLE_FPS = 30;
 
   const st = { yaw: 0.5, pitch: 0.14, three: false, joint: 'twist', mode: 'example', input: null, result: null, swing: 0, t: 0, playing: false, rate: 0.5, busy: false, cancel: false, lastTick: 0 };
   let pose = null, onPose = null, fig = null, figTried = false;
@@ -23,9 +23,11 @@
   function run() {
     const sport = pick('sport');
     $('viewField').hidden = $('slowRow').hidden = sport !== 'golf'; $('startRow').hidden = sport === 'golf';
-    $('paddleNote').hidden = !(st.three && fig && sport !== 'golf');
+    updateNotes();
     if (st.mode === 'example') st.input = exampleInput();
     const res = SwingLab.analyze(Object.assign({}, st.input, { sport, hand: pick('hand'), view: pick('view'), slowmo: $('slowmo').checked }));
+    if (res.track && window.CourtPlace) res.track.place = CourtPlace.placeTrack(res.track, st.input && st.input.court);
+    if (res.track && st.input && st.input.paddle) res.track.paddle = st.input.paddle;
     st.result = res; st.swing = 0;
     if (res.error) { say(res.error); renderEmpty(); return; }
     say(res.swings.length ? '' : res.reason);
@@ -157,6 +159,24 @@
     fig.setTrail(pts, cols, res.track.feetY);
   }
   function sizeFigure() { if (fig && st.three) fig.resize(Math.max(2, stage.clientWidth), Math.max(2, stage.clientHeight)); }
+  function updateNotes() {
+    const pickle = pick('sport') !== 'golf', on = st.three && fig && pickle;
+    const note = $('paddleNote'), court = $('courtNote');
+    if (!on) { note.hidden = true; if (court) court.hidden = true; return; }
+    const tr = st.result && st.result.track, i = tr ? sampleAt(tr, st.t).i : 0;
+    const measured = !!(tr && tr.paddle && tr.paddle.found && tr.paddle.found[i]);
+    note.hidden = false;
+    note.textContent = measured
+      ? 'Paddle measured from the video. The face direction follows the paddle seen in this frame.'
+      : 'Paddle estimated from the hand. The face was not clear enough to measure in this frame.';
+    if (court) {
+      court.hidden = false;
+      const src = tr && tr.place && tr.place.source;
+      court.textContent = src === 'court' || src === 'court-feet'
+        ? 'Court lines were visible, and the player is placed from the feet against those lines.'
+        : 'Court lines were not clear enough to measure, so the player is placed from the feet in the video.';
+    }
+  }
 
   /* ---------- drawing ---------- */
   function sizeStage(W, H) {
@@ -224,6 +244,7 @@
       f.setView(-st.yaw, st.pitch);
       f.update(res.track, s3.i, s3.u, { paddle: pickle ? ((res.handUsed || pick('hand')) === 'left' ? 0 : 1) : -1,
         trailUpTo: sw3 && s3.i >= sw3.phases.start ? Math.min(s3.i, sw3.phases.finish) - sw3.phases.start + 1 : 0 });
+      updateNotes();
       return;
     }
     const tr = res.track, k = cv.width / tr.W, { i, u } = sampleAt(tr, st.t), j2 = Math.min(i + 1, tr.T - 1);
@@ -359,7 +380,20 @@
       try { p = await getPose(); }
       catch (e) { throw new Error('Body tracking could not start in this browser. Try the latest Safari or Chrome.'); }
       // Read frames between t0 and t1 and track the body in each.
-      const sample = async (t0, t1, step, label) => {
+      // Prefer decoding by playing the clip: seeking frame by frame is slow and can land between frames.
+      const work = document.createElement('canvas'), wctx = work.getContext('2d', { willReadFrequently: true });
+      const grabGray = () => {
+        const scale = Math.min(1, 320 / Math.max(W, H));
+        work.width = Math.max(2, Math.round(W * scale)); work.height = Math.max(2, Math.round(H * scale));
+        wctx.drawImage(vid, 0, 0, work.width, work.height);
+        const img = wctx.getImageData(0, 0, work.width, work.height);
+        return { gray: PaddleTrack.toGray(img.data, work.width * work.height), w: work.width, h: work.height, scale };
+      };
+      const nextVideoFrame = () => new Promise(resolve => {
+        if (vid.requestVideoFrameCallback) vid.requestVideoFrameCallback((now, meta) => resolve(meta.mediaTime));
+        else vid.addEventListener('timeupdate', () => resolve(vid.currentTime), { once: true });
+      });
+      const sampleSeek = async (t0, t1, step, label, onFrame) => {
         const n = Math.max(2, Math.floor((t1 - t0) / step)), frames = [], world = [], times = [];
         const copy = a => a ? a.map(q => ({ x: q.x, y: q.y, z: q.z, visibility: q.visibility })) : null;
         for (let i = 0; i < n; i++) {
@@ -368,20 +402,66 @@
           if (Math.abs(vid.currentTime - t) > 1e-3 || vid.seeking) { vid.currentTime = t; await once(vid, 'seeked', null, 3000); }
           const [lm, wl] = await new Promise((res, rej) => { onPose = res; p.send({ image: vid }).catch(rej); });
           onPose = null;
-          frames.push(copy(lm)); world.push(lm ? copy(wl) : null); times.push(t);
+          frames.push(copy(lm)); world.push(lm ? copy(wl) : null); times.push(vid.currentTime || t);
+          if (onFrame) onFrame(lm, frames.length - 1);
           $('prog').value = (i + 1) / n; $('busyText').textContent = `${label}: frame ${i + 1} of ${n}`;
         }
         return { frames, world, times, width: W, height: H };
       };
+      const sample = async (t0, t1, step, label, onFrame) => {
+        const copy = a => a ? a.map(q => ({ x: q.x, y: q.y, z: q.z, visibility: q.visibility })) : null;
+        const frames = [], world = [], times = [];
+        const nWant = Math.max(2, Math.floor((t1 - t0) / step));
+        try {
+          if (Math.abs(vid.currentTime - t0) > 0.05) { vid.currentTime = t0; await once(vid, 'seeked', null, 3000); }
+          vid.playbackRate = 1;
+          await vid.play();
+          let nextT = t0, guard = 0;
+          while (times.length < nWant && vid.currentTime < t1 - 1e-3 && guard++ < nWant * 8) {
+            if (st.cancel) { vid.pause(); throw new Error('cancelled'); }
+            const mediaT = await nextVideoFrame();
+            if (mediaT + 1e-3 < nextT) continue;
+            const [lm, wl] = await new Promise((res, rej) => { onPose = res; p.send({ image: vid }).catch(rej); });
+            onPose = null;
+            frames.push(copy(lm)); world.push(lm ? copy(wl) : null); times.push(mediaT);
+            if (onFrame) onFrame(lm, frames.length - 1);
+            nextT += step;
+            $('prog').value = times.length / nWant; $('busyText').textContent = `${label}: frame ${times.length} of ${nWant}`;
+          }
+          vid.pause();
+          if (times.length >= 2) return { frames, world, times, width: W, height: H };
+        } catch (e) {
+          vid.pause();
+          if (e && e.message === 'cancelled') throw e;
+        }
+        return sampleSeek(t0, t1, step, label, onFrame);
+      };
       const golf = pick('sport') === 'golf'; let later = '';
+      const paddleFrames = [];
+      const onPickleFrame = (lm) => {
+        if (!window.PaddleTrack || !lm) { paddleFrames.push({ found: false, conf: 0 }); return; }
+        const g = grabGray();
+        const torso = Math.hypot((lm[11].x + lm[12].x) / 2 - (lm[23].x + lm[24].x) / 2, (lm[11].y + lm[12].y) / 2 - (lm[23].y + lm[24].y) / 2) * g.h;
+        const tries = [15, 16].filter(j => lm[j]).map(j => PaddleTrack.findFrame(g.gray, g.w, g.h, { hx: lm[j].x * g.w, hy: lm[j].y * g.h, torso }));
+        tries.sort((a, b) => (b.conf || 0) - (a.conf || 0));
+        paddleFrames.push(tries[0] || { found: false, conf: 0 });
+      };
       // First pass covers the clip. Short clips are read at full detail straight away.
-      const coarse = dur <= 6 ? Math.max(1 / 60, dur / MAX_SAMPLES) : Math.max(golf ? 1 / 8 : 1 / 30, dur / MAX_SAMPLES);
+      const coarse = dur <= 6 ? Math.max(1 / 60, dur / MAX_SAMPLES) : Math.max(golf ? 1 / 8 : 1 / PICKLE_FPS, dur / Math.max(MAX_SAMPLES, golf ? MAX_SAMPLES : Math.ceil(dur * PICKLE_FPS)));
       let input;
       if (golf) input = await sample(0, dur, coarse, coarse > 1 / 30 ? 'Finding your swing' : 'Tracking');
-      else { // pickleball: strokes are quick, so read a short stretch in fine steps from the chosen start point
-        const full = isFinite(vid.duration) ? vid.duration : dur, from = Math.max(0, Math.min(+$('startAt').value || 0, full - 1)), span = Math.min(PICKLE_SECONDS, full - from);
-        input = await sample(from, from + span, Math.max(1 / 30, span / MAX_SAMPLES), 'Tracking');
-        if (full > from + span + 0.5) later = `Analysed ${Math.round(from)}–${Math.round(from + span)} s of a ${Math.round(full)} s video. Change "Start at" and choose the video again to see another part.`;
+      else { // pickleball: cover the clip. Strokes are quick, so keep about 30 samples a second.
+        const span = dur, step = Math.max(1 / PICKLE_FPS, span / Math.max(MAX_SAMPLES, Math.ceil(span * PICKLE_FPS)));
+        input = await sample(0, span, step, 'Tracking', onPickleFrame);
+        if (paddleFrames.length === input.frames.length) input.paddle = PaddleTrack.smoothTrack(paddleFrames, input.times);
+        if (isFinite(vid.duration) && vid.duration > MAX_SECONDS + 0.5) later = `Only the first ${MAX_SECONDS} seconds were analysed.`;
+      }
+      // Court lines: try a few frames. If they are not reliable, placement falls back to the feet.
+      if (!golf && window.CourtPlace) {
+        try {
+          const g = grabGray();
+          input.court = CourtPlace.detectLines(g.gray, g.w, g.h);
+        } catch (e) { input.court = { reliable: false }; }
       }
       if (golf && coarse > 1 / 30) {
         // Second pass: read only the swing itself, in fine steps.
@@ -418,7 +498,7 @@
     st.three = on; stage.classList.toggle('three', on); $('viewAngles').hidden = !on;
     const useGl = on && !!getFigure();
     $('three').hidden = !useGl; cv.hidden = useGl; vid.style.visibility = on ? 'hidden' : '';
-    $('paddleNote').hidden = !(useGl && pick('sport') !== 'golf');
+    updateNotes();
     sizeFigure(); draw();
   }
   document.querySelectorAll('input[name="stageView"]').forEach(r => r.addEventListener('change', () => setThree(pick('stageView') === '3d')));

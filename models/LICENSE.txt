@@ -1,0 +1,17 @@
+Human mesh: models/human.glb
+
+Built from the MakeHuman base mesh, default skeleton, and skin weights:
+  https://github.com/makehumancommunity/makehuman
+  makehuman/data/3dobjs/base.obj
+  makehuman/data/rigs/default.mhskel
+  makehuman/data/rigs/default_weights.mhw
+
+These assets are dedicated to the public domain under CC0 1.0.
+Copyright holders at the CC0 release: Data Collection AB, Joel Palmius, Jonas Hauquier.
+
+The GLB keeps the body and eye meshes and the MakeHuman rig. It is driven in the
+browser by the tracked joints. No MakeHuman program code is included.
+
+three.js (vendor/three.min.js) is MIT licensed.
+Barlow Condensed and Public Sans (fonts/) are licensed under the SIL Open Font License 1.1.
+See fonts/OFL-BarlowCondensed.txt and fonts/OFL-PublicSans.txt.

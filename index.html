@@ -5,9 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Groundies</title>
 <meta name="claude:search" content="Groundies is a 3D mechanics breakdown tool for golf and pickleball. Pick a video of a swing from your phone and the page tracks your body, draws the hand path over the video, and reports tempo, rotation, arm and wrist angles, head movement and stroke metrics with coaching tips. A 3D mannequin of the swing, with a paddle for pickleball, can be turned to view it from any side, and a table lists flexion, extension, rotation and pronation for each joint. The video is analysed on the device and is not uploaded. Similar to a golf swing analyzer or stroke coach app.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Public+Sans:wght@400;600&display=swap" rel="stylesheet">
 <style>
+@font-face{font-family:"Barlow Condensed";src:url("fonts/BarlowCondensed-Medium.ttf") format("truetype");font-weight:500;font-style:normal;font-display:swap}
+@font-face{font-family:"Barlow Condensed";src:url("fonts/BarlowCondensed-SemiBold.ttf") format("truetype");font-weight:600;font-style:normal;font-display:swap}
+@font-face{font-family:"Public Sans";src:url("fonts/PublicSans.ttf") format("truetype");font-weight:400 600;font-style:normal;font-display:swap}
 :root{ /* layout: one phone-width column; setup, then stage, then numbers, then tips */
   --paper:#eef1ec; --card:#fbfcfa; --ink:#14231c; --muted:#56655d; --line:#d3dad4;
   --pine:#1c5b45; --on-pine:#f4f8f5; --work:#b4472f; --good:#1c6b4a;
@@ -74,7 +75,7 @@ label.btn{display:block;text-align:center;background:var(--pine);color:var(--on-
     </fieldset>
   </div>
   <label class="check" id="slowRow"><input type="checkbox" id="slowmo"> This is a slow-motion video</label>
-  <label class="check" id="startRow" hidden>Start at <input type="number" id="startAt" min="0" step="1" value="0" inputmode="numeric"> seconds into the video (12 seconds are analysed)</label>
+  <p class="fine" id="startRow" hidden>The whole clip is analysed, up to 60 seconds, at about 30 frames a second.</p>
   <div><input type="file" id="file" accept="video/*"><label class="btn" for="file" id="fileLabel">Choose a video</label></div>
   <ul class="film">
     <li>Keep the phone still on a tripod or against a bag, with your whole body in view.</li>
@@ -100,6 +101,7 @@ label.btn{display:block;text-align:center;background:var(--pine);color:var(--on-
 .rates{max-width:220px}
 .rates label{padding:7px 4px;font-size:14px}
 .hint{font-size:13px;color:var(--muted);align-self:center}
+#stage.three{min-height:280px}
 #stage.three canvas{pointer-events:auto;touch-action:pan-y;cursor:grab}
 #paddleNote{font-size:13px;color:var(--muted);margin:0}
 .legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--muted);margin:0;padding:0;list-style:none}
@@ -129,6 +131,7 @@ label.btn{display:block;text-align:center;background:var(--pine);color:var(--on-
   </fieldset>
   <ul class="legend" id="legend"></ul>
   <p id="paddleNote" hidden>The paddle on the 3D figure is posed from your hand position. It is an estimate, not a measurement.</p>
+  <p id="courtNote" hidden>Court lines were not clear enough to measure, so the player is placed from the feet in the video.</p>
 </section>
 
 <style>
@@ -173,15 +176,16 @@ label.btn{display:block;text-align:center;background:var(--pine);color:var(--on-
 <section class="card" id="secTips" aria-label="Coaching tips">
   <h2>What to work on</h2>
   <ol id="tips"></ol>
-  <p class="fine">Angles and speeds are estimates from one camera, so treat them as guides. Target ranges are common coaching rules of thumb and do not suit every player. Wrist and forearm readings are the least reliable. The ball and the club or paddle are not tracked in this version.</p>
+  <p class="fine">Angles and speeds are estimates from one camera, so treat them as guides. Target ranges are common coaching rules of thumb and do not suit every player. Wrist and forearm readings are the least reliable. The ball and the golf club are not tracked. The pickleball paddle is measured from the video when the face is clear, and estimated from the hand otherwise.</p>
 </section>
 
 </main>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="vendor/three.min.js"></script>
 <script src="mp/pose.js"></script>
 <script src="analysis.js"></script>
+<script src="paddle.js"></script>
+<script src="court.js"></script>
 <script src="figure.js"></script>
 <script src="app.js"></script>
-<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
 </body>
 </html>
