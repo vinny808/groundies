@@ -4,7 +4,7 @@ A 3D mechanics breakdown of golf swings and pickleball strokes from a phone vide
 processed in the browser; nothing is uploaded.
 
 It tracks the body with MediaPipe Pose, finds the swing or strokes, draws the hand path over
-the video, shows a 3D mannequin (with a pickleball paddle), and reports measurements, joint
+the video, shows a skinned 3D human (with a pickleball paddle), and reports measurements, joint
 movements and rule-based coaching tips.
 
 ## Run it
@@ -17,61 +17,84 @@ python3 -m http.server 8000
 ```
 
 It must be served over http(s); opening `index.html` from disk will not load the tracker.
+three.js, the fonts, and the human mesh are bundled with the page.
 
 ## Files
 
 | File | What it does |
 | --- | --- |
 | `index.html` | Page layout and styles. |
-| `app.js` | Page logic: reads video frames, runs the tracker, playback, overlay drawing, joint table and chart. |
+| `app.js` | Page logic: decodes video frames, runs the tracker, playback, overlay drawing, joint table and chart. |
 | `analysis.js` | Pure functions, no DOM. Swing and stroke detection, metrics, tips, joint-angle series, and synthetic test clips. Runs in Node. |
-| `figure.js` | 3D mannequin and paddle, drawn with three.js (loaded from cdnjs). |
+| `figure.js` | Skinned 3D human, paddle, court, and hand-path trail, drawn with the bundled three.js. |
+| `paddle.js` | Browser paddle finder. Uses the tracked hand as a prior and marks each frame measured or estimated. |
+| `court.js` | Court-line check and player placement from the feet in the video. |
+| `models/human.glb` | Skinned human mesh built from the MakeHuman CC0 base mesh, rig, and weights. See `models/LICENSE.txt`. |
+| `vendor/three.min.js` | three.js r128, MIT. |
+| `fonts/` | Barlow Condensed and Public Sans, SIL Open Font License 1.1. |
 | `mp/` | MediaPipe Pose (legacy `@mediapipe/pose` 0.5, Apache 2.0). The binary model files are stored as base64 text (`*.b64.txt`) and decoded by `app.js` at start-up. |
-| `tests/` | Node checks: `node tests/analysis.test.js`, `node tests/joint-angles.test.js`. They print results to compare by eye; they are not pass/fail assertions yet. |
-| `experiments/` | Not used by the page. `club.js` is a golf club tracker and `paddle_proto.py` a paddle finder; both were tested on real footage and were not reliable enough to ship. |
+| `tests/` | Node checks with pass/fail assertions: `node tests/analysis.test.js`, `node tests/joint-angles.test.js`, `node tests/paddle-court.test.js`. |
+| `experiments/` | Earlier club and paddle trackers. They were not reliable enough to ship; `paddle.js` replaces them. |
+| `tools/build_human_glb.py` | Rebuilds `models/human.glb` from the MakeHuman CC0 source files. Not needed to run the page. |
 
 ## How it works
 
-1. `app.js` seeks through the video and sends each frame to MediaPipe Pose, collecting 33
-   picture landmarks and 33 world landmarks (metres, hip-centred) per frame.
+1. `app.js` plays through the video and reads frames with `requestVideoFrameCallback` when the
+   browser provides it, falling back to seeking. Each frame goes to MediaPipe Pose, which returns
+   33 picture landmarks and 33 world landmarks (metres, hip-centred).
 2. Golf: a coarse first pass finds the swing, then a second pass re-reads only the swing in
-   fine steps. Pickleball: 12 seconds are read at 30 samples a second from a chosen start point.
-3. `SwingLab.analyze()` in `analysis.js` returns swings with phases (setup, top, impact,
+   fine steps. Pickleball: the clip is read at about 30 samples a second, up to 60 seconds.
+3. For pickleball, each sampled frame is also searched for the paddle near the tracked hand.
+   The result is smoothed over time. A frame with no confident paddle falls back to the hand pose.
+4. `SwingLab.analyze()` in `analysis.js` returns swings with phases (setup, top, impact,
    finish, or start, contact, finish), metrics, tips, and a degrees-per-frame series for 30
    joint movements.
-4. The page draws the overlay, the 3D figure, the joint table and the chart.
+5. The page draws the overlay, the 3D figure on a simple court, the joint table and the chart.
 
 ## What has been checked
 
 - Swing phases land on the right frames in four real face-on golf clips (two normal speed,
-  two slow motion).
+  two slow motion). Those checks were done before this change.
 - Stroke detection found 7 of 8 real strokes in two real pickleball clips, with one false
-  stroke.
+  stroke. Those checks were done before this change.
 - Joint-angle sign conventions (flexion +, extension −, pronation +, and so on) are correct on
   posed test figures.
-- Run in desktop Chrome only. Not yet run on a phone.
+- The example swing and the example pickleball strokes render as a skinned 3D human.
+- The paddle finder, smoothing, and court placement are covered by Node tests on synthetic
+  pictures. Real paddle and court footage was not available for this change.
 
 ## Known limits
 
 - Shoulder and hip rotation read low: the tracker loses the far shoulder as the player turns.
 - Wrist, forearm, shoulder-rotation and ankle readings rely on small hand and foot points
   and are rough.
-- The paddle on the 3D figure is posed from the hand, not measured. It does not show an open
-  or closed face correctly.
+- The paddle face is measured only when the video shows a clear paddle near the hand. Otherwise
+  the paddle is estimated from the hand, and the page says so.
+- A single camera cannot fully separate paddle depth from face angle. Face direction is shown
+  from the apparent width and shaft direction, and stays an estimate in depth.
+- Court lines are used only when several long lines are found. Many phone clips do not show
+  enough of the court, so the player is placed from the feet in the picture.
 - No golf club tracking and no ball tracking.
 - Stroke names (drive, dink, volley) are guessed from hand speed and are inconsistent.
-- The 3D figure stays in one spot; the player's position on the court is not measured.
 - Angle sizes have not been compared against any reference measurement.
+- The human mesh is a generic adult body driven by the tracked joints. It is not a scan of
+  the person in the video.
 
-## Planned direction
+## What is measured and what is estimated
 
-The target is a full 3D body with an accurately placed paddle or club, on a 3D court. That
-needs work this browser-only version cannot do:
+- Body joints come from MediaPipe Pose.
+- The paddle is measured from the picture when the finder is confident, and estimated from the
+  hand on other frames.
+- Court position comes from the feet in the picture. Court lines are a supporting check, not a
+  full court calibration.
+- The 3D body is the tracked joints driving a rigged mesh. Depth still comes from one camera.
 
-1. 3D body reconstruction on a rented GPU (candidate: Meta SAM 3D Body; check its licence).
-2. A trained paddle and club detector, from labelled footage.
-3. Court-line detection to place the player on the court.
-4. Ball tracking for contact timing, shot direction and landing spots.
+## Licences
+
+- Human mesh: MakeHuman CC0 1.0. See `models/LICENSE.txt`.
+- three.js: MIT.
+- Barlow Condensed and Public Sans: SIL Open Font License 1.1.
+- MediaPipe Pose: Apache 2.0.
 
 ## Notes for collaborators
 
