@@ -1,7 +1,8 @@
 /* 3D figure drawn with three.js from the tracked body points (world landmarks, metres).
    A skinned MakeHuman mesh is driven by the tracked joints. The pickleball paddle uses a
-   measured pose when the video tracker is confident, otherwise the hand pose. The player
-   stands on a simple court. Figure.create returns null when 3D drawing is not available,
+   measured pose when the video tracker is confident, otherwise the hand pose. The default
+   look is a dark wireframe mannequin for teaching clips. The clothed figure and court stay
+   available as an option. Figure.create returns null when 3D drawing is not available,
    and the page falls back to the flat figure. */
 (function (root) {
   function parseGlb(buf) {
@@ -55,17 +56,34 @@
     const THREE = root.THREE;
     if (!THREE) return null;
     let renderer;
-    try { renderer = new THREE.WebGLRenderer({ canvas, antialias: true }); } catch (e) { return null; }
+    try { renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true }); } catch (e) { return null; }
     renderer.setPixelRatio(Math.min(2, root.devicePixelRatio || 1));
     if (THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
-    renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.enabled = false; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0b100e);
+    const scene = new THREE.Scene();
     const cam = new THREE.PerspectiveCamera(32, 1, 0.1, 60);
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x25322c, 0.85));
+    const hemi = new THREE.HemisphereLight(0xffffff, 0x25322c, 0.85);
+    scene.add(hemi);
     const sun = new THREE.DirectionalLight(0xffffff, 0.9); sun.position.set(2.2, 6.2, 3.4); sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024); Object.assign(sun.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8, near: 0.5, far: 20 });
     scene.add(sun);
+    const fill = new THREE.DirectionalLight(0xd5def0, 0.35); fill.position.set(-2.4, 2.2, 3.2); scene.add(fill);
+
+    function canvasTex(draw, w, h) {
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      draw(c.getContext('2d'), w, h);
+      const tex = new THREE.CanvasTexture(c);
+      if (THREE.sRGBEncoding) tex.encoding = THREE.sRGBEncoding;
+      tex.needsUpdate = true; return tex;
+    }
+    const teachBg = canvasTex((g, w, h) => {
+      const grd = g.createLinearGradient(0, 0, 0, h);
+      grd.addColorStop(0, '#070b16'); grd.addColorStop(0.42, '#10182c'); grd.addColorStop(1, '#1b315c');
+      g.fillStyle = grd; g.fillRect(0, 0, w, h);
+    }, 8, 256);
+    const clothedBg = new THREE.Color(0x0b100e);
+    scene.background = teachBg;
 
     const court = new THREE.Group(); scene.add(court);
     const courtMat = new THREE.MeshStandardMaterial({ color: 0x1d4a3a, roughness: 1 });
@@ -81,6 +99,28 @@
     addLine([[0, -hl], [0, -kit]]); addLine([[0, kit], [0, hl]]);
     const net = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 0.9), new THREE.MeshStandardMaterial({ color: 0xd5ddd6, transparent: true, opacity: 0.35, side: THREE.DoubleSide }));
     net.position.set(0, 0.45, 0); court.add(net);
+    court.visible = false;
+
+    const teachNet = new THREE.Group(); scene.add(teachNet);
+    {
+      const meshTex = canvasTex((g, w, h) => {
+        g.clearRect(0, 0, w, h);
+        g.strokeStyle = 'rgba(8,10,14,0.92)'; g.lineWidth = 2;
+        for (let x = 0; x <= w; x += 16) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); }
+        for (let y = 0; y <= h; y += 16) { g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+      }, 256, 128);
+      meshTex.wrapS = meshTex.wrapT = THREE.RepeatWrapping; meshTex.repeat.set(10, 3);
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 0.86), new THREE.MeshBasicMaterial({ map: meshTex, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false }));
+      mesh.position.set(0, 0.43, 0); teachNet.add(mesh);
+      const tape = new THREE.Mesh(new THREE.BoxGeometry(3.48, 0.04, 0.03), new THREE.MeshBasicMaterial({ color: 0xf4f6f8 }));
+      tape.position.set(0, 0.88, 0.01); teachNet.add(tape);
+      const postMat = new THREE.MeshBasicMaterial({ color: 0x111318 });
+      for (const x of [-1.68, 1.68]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.92, 10), postMat);
+        post.position.set(x, 0.46, 0); teachNet.add(post);
+      }
+      teachNet.position.set(0, 0, 0.58);
+    }
 
     const body = new THREE.Group(); scene.add(body);
     const hot = new THREE.MeshStandardMaterial({ color: 0xd7e23a, roughness: 0.45, emissive: 0x3b3f06 });
@@ -103,16 +143,106 @@
         m.rotation.x = Math.PI / 2; m.position.y = depth / 2; m.castShadow = true; return m; };
       const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.17, 14), new THREE.MeshStandardMaterial({ color: 0x20262a, roughness: 0.9 }));
       grip.rotation.x = Math.PI / 2; grip.position.z = 0.065; grip.castShadow = true;
-      paddle.add(slab(outline(0.1, 0.13, 0.4, 0.045), 0.012, 0xd7e23a), slab(outline(0.092, 0.138, 0.392, 0.039), 0.017, 0x1d6a4f), grip);
+      const rim = slab(outline(0.1, 0.13, 0.4, 0.045), 0.012, 0xd7e23a);
+      const face = slab(outline(0.092, 0.138, 0.392, 0.039), 0.017, 0x1d6a4f);
+      rim.name = 'paddleRim'; face.name = 'paddleFace'; grip.name = 'paddleGrip';
+      paddle.add(rim, face, grip);
     }
     const faceTick = new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(), 0.18, 0xd7e23a, 0.05, 0.03);
     faceTick.visible = false; body.add(faceTick);
 
+    const ballTex = canvasTex((g, w, h) => {
+      g.fillStyle = '#f0d423'; g.fillRect(0, 0, w, h);
+      g.fillStyle = '#c9a40c';
+      for (let y = 10; y < h; y += 18) for (let x = 10 + ((y / 18) % 2) * 9; x < w; x += 18) {
+        g.beginPath(); g.arc(x, y, 4.2, 0, Math.PI * 2); g.fill();
+      }
+    }, 128, 128);
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.037, 20, 16), new THREE.MeshStandardMaterial({ map: ballTex, color: 0xffe14a, roughness: 0.55 }));
+    ball.visible = false; scene.add(ball);
+
+    const gridVert = [
+      '#include <common>',
+      '#include <skinning_pars_vertex>',
+      'varying vec3 vBind;',
+      'varying vec3 vN;',
+      'void main() {',
+      '  vBind = position;',
+      '  #include <skinbase_vertex>',
+      '  #include <beginnormal_vertex>',
+      '  #include <skinnormal_vertex>',
+      '  #include <defaultnormal_vertex>',
+      '  vN = normalize(normalMatrix * objectNormal);',
+      '  #include <begin_vertex>',
+      '  #include <skinning_vertex>',
+      '  #include <project_vertex>',
+      '}'
+    ].join('\n');
+    const gridFrag = [
+      'varying vec3 vBind;',
+      'varying vec3 vN;',
+      'float gridLine(float v) {',
+      '  float d = abs(fract(v / 0.034) - 0.5) * 0.034;',
+      '  return 1.0 - smoothstep(0.0032, 0.0060, d);',
+      '}',
+      'void main() {',
+      '  float g = max(gridLine(vBind.x), max(gridLine(vBind.y), gridLine(vBind.z)));',
+      '  float ndl = 0.62 + 0.38 * max(dot(normalize(vN), normalize(vec3(0.15, 0.55, 0.82))), 0.0);',
+      '  vec3 base = vec3(0.52, 0.54, 0.58) * ndl;',
+      '  vec3 col = mix(base, vec3(0.93, 0.95, 0.97), clamp(g, 0.0, 1.0) * 0.92);',
+      '  gl_FragColor = vec4(col, 1.0);',
+      '}'
+    ].join('\n');
+    function gridMaterial() {
+      return new THREE.MeshStandardMaterial({ color: 0x6d727a, roughness: 0.92, metalness: 0, skinning: true });
+    }
+    function wireLineMaterial() {
+      return new THREE.MeshBasicMaterial({ color: 0xf2f5f8, wireframe: true, skinning: true, transparent: true, opacity: 0.9 });
+    }
+    const headMat = new THREE.ShaderMaterial({
+      uniforms: { uSpacing: { value: 0.028 }, uWidth: { value: 0.0032 } },
+      vertexShader: [
+        'varying vec3 vBind;',
+        'varying vec3 vN;',
+        'void main() {',
+        '  vBind = position;',
+        '  vN = normalize(normalMatrix * normal);',
+        '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
+        '}'
+      ].join('\n'),
+      fragmentShader: gridFrag
+    });
+    const mannequinMat = new THREE.MeshStandardMaterial({ color: 0x6d727a, roughness: 0.92, metalness: 0 });
+    const mannequinWire = new THREE.MeshBasicMaterial({ color: 0xf2f5f8, wireframe: true });
+    const headCover = new THREE.Mesh(new THREE.SphereGeometry(0.118, 28, 20), mannequinMat);
+    const headLines = new THREE.Mesh(new THREE.SphereGeometry(0.119, 18, 14), mannequinWire);
+    headCover.add(headLines);
+    // The bundled skin mesh stops at the upper arms and mid-thighs. The shirt and shorts
+    // cover that gap in the clothed view, so the wireframe mannequin fills it here.
+    const core = new THREE.Group(); core.visible = false; scene.add(core);
+    function corePart(geo) {
+      const g = new THREE.Group();
+      g.add(new THREE.Mesh(geo, mannequinMat));
+      g.add(new THREE.Mesh(geo, mannequinWire));
+      core.add(g); return g;
+    }
+    const torsoMesh = corePart(new THREE.SphereGeometry(0.5, 20, 16));
+    const hipMesh = corePart(new THREE.SphereGeometry(0.5, 16, 12));
+    const neckMesh = corePart(new THREE.SphereGeometry(0.5, 12, 10));
+    const shoulderMesh = { L: corePart(new THREE.SphereGeometry(0.062, 12, 10)), R: corePart(new THREE.SphereGeometry(0.062, 12, 10)) };
+    const upperMesh = { L: corePart(new THREE.SphereGeometry(0.5, 12, 10)), R: corePart(new THREE.SphereGeometry(0.5, 12, 10)) };
+    const thighMesh = { L: corePart(new THREE.SphereGeometry(0.5, 12, 10)), R: corePart(new THREE.SphereGeometry(0.5, 12, 10)) };
+    headCover.scale.set(1.02, 1.16, 1.08);
+    headCover.visible = false; scene.add(headCover);
+
     const trailGeo = new THREE.BufferGeometry(), trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ vertexColors: true }));
     trail.frustumCulled = false; scene.add(trail);
-    let trailCount = 0, feetY = 0.9, view = { yaw: 0.5, pitch: 0.14 }, lit = null, place = { x: 0, z: 0 }, lastPaddle = null;
+    let trailCount = 0, feetY = 0.9, view = { yaw: 0.62, pitch: -0.05, dist: 2.95 }, lit = null, place = { x: 0, z: 0 }, lastPaddle = null;
     let trailPts = [], trailCols = [];
     let human = null, bones = {}, bind = {}, ready = false, lastDraw = null;
+    let look = 'wireframe', showBall = true, lastAnchors = {};
+    const TEACH_VIEW = { yaw: 0.38 + Math.PI, pitch: -0.06, dist: 3.45 };
+    const CLOTHED_VIEW = { yaw: 0.5, pitch: 0.14, dist: 0 };
 
     const v = () => new THREE.Vector3();
     const Y = new THREE.Vector3(0, 1, 0);
@@ -120,13 +250,68 @@
     function setView(yaw, pitch, dist) {
       view = { yaw, pitch, dist: dist || view.dist };
       const wide = cam.aspect > 1.25;
-      const d = view.dist || (wide ? 3.6 : 3.9), cp = Math.cos(pitch);
-      cam.fov = wide ? 36 : 34; cam.updateProjectionMatrix();
+      const portrait = cam.aspect < 0.8;
+      const teach = look === 'wireframe';
+      const d = view.dist || (teach ? (portrait ? 3.7 : wide ? 3.85 : 3.6) : (wide ? 3.6 : 3.9));
+      const cp = Math.cos(pitch);
+      cam.fov = teach ? (portrait ? 36 : wide ? 34 : 34) : (wide ? 36 : 34); cam.updateProjectionMatrix();
       const tx = place.x, tz = place.z;
-      cam.position.set(tx + Math.sin(yaw) * cp * d, 1.05 + Math.sin(pitch) * d, tz + Math.cos(yaw) * cp * d);
-      cam.up.set(0, 1, 0); cam.lookAt(tx, 0.95, tz);
+      const camY = teach ? 1.12 + Math.sin(pitch) * d : 1.05 + Math.sin(pitch) * d;
+      const lookY = teach ? 1.02 : 0.95;
+      cam.position.set(tx + Math.sin(yaw) * cp * d, camY, tz + Math.cos(yaw) * cp * d);
+      cam.up.set(0, 1, 0); cam.lookAt(tx, lookY, tz);
+      if (teachNet.visible) teachNet.position.set(tx, 0, tz + 0.58);
       renderer.render(scene, cam);
     }
+    function paintPaddle(wire) {
+      paddle.traverse(obj => {
+        if (!obj.material || !obj.material.color) return;
+        if (obj.name === 'paddleRim') obj.material.color.set(wire ? 0xff7a22 : 0xd7e23a);
+        else if (obj.name === 'paddleFace') obj.material.color.set(wire ? 0xff6a12 : 0x1d6a4f);
+        else if (obj.name === 'paddleGrip') obj.material.color.set(wire ? 0x2a2e33 : 0x20262a);
+        if (obj.material.roughness != null) obj.material.roughness = wire ? 0.62 : 0.55;
+      });
+    }
+    function applyLook() {
+      const wire = look === 'wireframe';
+      scene.background = wire ? teachBg : clothedBg;
+      court.visible = !wire;
+      teachNet.visible = wire;
+      renderer.shadowMap.enabled = !wire;
+      hemi.intensity = wire ? 1.05 : 0.85;
+      sun.intensity = wire ? 0.35 : 0.9;
+      fill.intensity = wire ? 0.55 : 0.15;
+      paintPaddle(wire);
+      faceTick.visible = false;
+      ball.visible = wire && showBall && paddle.visible;
+      headCover.visible = wire && ready;
+      core.visible = wire && ready;
+      if (bind.meshes) {
+        for (const mesh of bind.meshes) {
+          const name = mesh.name;
+          if (wire) {
+            mesh.visible = name === 'Skin' || name === 'SkinLines';
+            if (name === 'Skin' && bind.gridMat) mesh.material = bind.gridMat;
+          } else {
+            mesh.visible = name !== 'SkinLines';
+            if (mesh.userData.clothedMat) mesh.material = mesh.userData.clothedMat;
+          }
+        }
+      }
+    }
+    function setLook(name) {
+      look = name === 'clothed' ? 'clothed' : 'wireframe';
+      if (look === 'wireframe') view = Object.assign({}, TEACH_VIEW);
+      else view = Object.assign({}, CLOTHED_VIEW);
+      applyLook();
+      if (lastDraw) update(lastDraw.tr, lastDraw.i, lastDraw.u, lastDraw.opts);
+      else setView(view.yaw, view.pitch, view.dist);
+    }
+    function teachingView() {
+      view = Object.assign({}, look === 'wireframe' ? TEACH_VIEW : CLOTHED_VIEW);
+      setView(view.yaw, view.pitch, view.dist);
+    }
+    function setBall(on) { showBall = !!on; applyLook(); if (lastDraw) update(lastDraw.tr, lastDraw.i, lastDraw.u, lastDraw.opts); }
     function resize(w, h) { renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }
     function setTrail(points, colors, floorY) {
       feetY = floorY || feetY; trailPts = points; trailCols = colors; trailCount = points.length;
@@ -220,11 +405,22 @@
             const mesh = new THREE.SkinnedMesh(geo, mat);
             mesh.name = src.name || '';
             mat.name = src.name || '';
+            mesh.userData.clothedMat = mat;
             mesh.castShadow = src.name !== 'Hair' && src.name !== 'Brows';
             mesh.frustumCulled = false;
             arm.add(mesh); mesh.bind(skeleton);
             bind.meshes.push(mesh);
-            if (src.name === 'Skin') human = mesh;
+            if (src.name === 'Skin') {
+              human = mesh;
+              bind.gridMat = gridMaterial();
+              mesh.material = bind.gridMat;
+              const lines = new THREE.SkinnedMesh(geo, wireLineMaterial());
+              lines.name = 'SkinLines';
+              lines.frustumCulled = false;
+              arm.add(lines); lines.bind(skeleton);
+              bind.meshes.push(lines);
+              bind.lines = lines;
+            }
           });
           if (!human) human = bind.meshes[0];
           bind.arm = arm; bind.root = rootBone; bind.skeleton = skeleton;
@@ -237,6 +433,7 @@
           body.position.copy(held);
           body.updateMatrixWorld(true);
           ready = true;
+          applyLook();
           if (lastDraw) update(lastDraw.tr, lastDraw.i, lastDraw.u, lastDraw.opts);
         }).catch(() => { ready = false; });
       }).catch(() => { ready = false; });
@@ -457,6 +654,69 @@
       markAt('leftHip', G(23)); markAt('rightHip', G(24));
       markAt('leftKn', G(25)); markAt('rightKn', G(26));
       markAt('leftAn', G(27)); markAt('rightAn', G(28));
+      lastAnchors = {
+        head: Gw(0).toArray(), chest: new THREE.Vector3().addVectors(Gw(11), Gw(12)).multiplyScalar(0.5).toArray(),
+        leftWr: Gw(15).toArray(), rightWr: Gw(16).toArray(),
+        leftEl: Gw(13).toArray(), rightEl: Gw(14).toArray(),
+        pelvis: new THREE.Vector3().addVectors(Gw(23), Gw(24)).multiplyScalar(0.5).toArray()
+      };
+      if (bones.head) {
+        body.updateMatrixWorld(true);
+        const hp = new THREE.Vector3(); bones.head.getWorldPosition(hp);
+        const hq = new THREE.Quaternion(); bones.head.getWorldQuaternion(hq);
+        headCover.position.copy(hp).add(new THREE.Vector3(0, 0.035, 0.048).applyQuaternion(hq));
+        headCover.quaternion.copy(hq);
+        headCover.visible = look === 'wireframe';
+      }
+      if (look === 'wireframe' && bones.spine01 && bones.head) {
+        const shL = worldOf(bones['upperarm01.L'] || bones['clavicle.L']);
+        const shR = worldOf(bones['upperarm01.R'] || bones['clavicle.R']);
+        const hipL = worldOf(bones['upperleg01.L']);
+        const hipR = worldOf(bones['upperleg01.R']);
+        const chest = shL.clone().add(shR).multiplyScalar(0.5);
+        const pelvis = hipL.clone().add(hipR).multiplyScalar(0.5);
+        const neck = worldOf(bones.head);
+        const up = chest.clone().sub(pelvis);
+        const len = Math.max(0.28, up.length());
+        up.normalize();
+        const across = shR.clone().sub(shL);
+        const shoulderW = Math.max(0.28, across.length());
+        if (across.lengthSq() > 1e-6) across.normalize(); else across.set(1, 0, 0);
+        torsoMesh.position.copy(pelvis).lerp(chest, 0.55);
+        torsoMesh.quaternion.setFromUnitVectors(Y, up);
+        torsoMesh.scale.set(shoulderW * 0.92, len * 1.15, shoulderW * 0.62);
+        hipMesh.position.copy(pelvis).addScaledVector(up, -0.02);
+        hipMesh.quaternion.copy(torsoMesh.quaternion);
+        hipMesh.scale.set(shoulderW * 0.78, 0.20, shoulderW * 0.55);
+        neckMesh.position.copy(chest).lerp(neck, 0.42);
+        neckMesh.quaternion.copy(torsoMesh.quaternion);
+        neckMesh.scale.set(0.09, 0.12, 0.09);
+        shoulderMesh.L.position.copy(shL);
+        shoulderMesh.R.position.copy(shR);
+        const placeUpper = (side, shoulder) => {
+          const elbowBone = bones['lowerarm01.' + side];
+          if (!elbowBone) return;
+          const elbow = worldOf(elbowBone);
+          const dir = elbow.clone().sub(shoulder);
+          const armLen = Math.max(0.12, dir.length());
+          upperMesh[side].position.copy(shoulder).lerp(elbow, 0.42);
+          upperMesh[side].quaternion.setFromUnitVectors(Y, dir.normalize());
+          upperMesh[side].scale.set(0.075, armLen * 0.72, 0.075);
+        };
+        placeUpper('L', shL); placeUpper('R', shR);
+        const placeThigh = (side, hip) => {
+          const kneeBone = bones['lowerleg01.' + side];
+          if (!kneeBone) return;
+          const knee = worldOf(kneeBone);
+          const dir = knee.clone().sub(hip);
+          const legLen = Math.max(0.16, dir.length());
+          thighMesh[side].position.copy(hip).lerp(knee, 0.38);
+          thighMesh[side].quaternion.setFromUnitVectors(Y, dir.normalize());
+          thighMesh[side].scale.set(0.09, legLen * 0.62, 0.09);
+        };
+        placeThigh('L', hipL); placeThigh('R', hipR);
+        core.visible = true;
+      } else core.visible = false;
 
       const side = opts.paddle;
       paddle.visible = side === 0 || side === 1;
@@ -493,7 +753,14 @@
         paddle.position.set(pose.origin[0], pose.origin[1], pose.origin[2]);
         orient(paddle, px, py, pz);
         faceTick.position.copy(paddle.position).addScaledVector(pz, 0.22);
-        faceTick.setDirection(py); faceTick.visible = true;
+        faceTick.setDirection(py); faceTick.visible = look !== 'wireframe';
+        const faceCentre = paddle.position.clone().addScaledVector(pz, 0.26);
+        lastAnchors.paddle = [faceCentre.x + place.x, faceCentre.y, faceCentre.z + place.z];
+        lastAnchors.grip = [paddle.position.x + place.x, paddle.position.y, paddle.position.z + place.z];
+        if (look === 'wireframe' && showBall) {
+          ball.visible = true;
+          ball.position.copy(faceCentre).addScaledVector(py, 0.08).add(body.position);
+        } else ball.visible = false;
         lastPaddle = {
           origin: pose.origin.slice(), grip: (pose.grip || pose.origin).slice(),
           shaft: pose.shaft.slice(), face: pose.face.slice(), across: pose.across.slice(),
@@ -502,12 +769,14 @@
         };
       }
       trailGeo.setDrawRange(0, Math.max(0, Math.min(trailCount, opts.trailUpTo || 0)));
-      trail.visible = (opts.trailUpTo || 0) > 1;
+      trail.visible = look !== 'wireframe' && (opts.trailUpTo || 0) > 1;
+      if (!paddle.visible) ball.visible = false;
       setView(view.yaw, view.pitch);
       scene.updateMatrixWorld(true);
       renderer.render(scene, cam);
     }
-    setView(view.yaw, view.pitch);
+    applyLook();
+    setView(view.yaw, view.pitch, view.dist);
     function paddlePose() {
       if (!paddle.visible || !lastPaddle) return lastPaddle;
       const shaft = new THREE.Vector3(0, 0, 1).applyQuaternion(paddle.quaternion);
@@ -541,7 +810,23 @@
       return [p.x - body.position.x, p.y - body.position.y, p.z - body.position.z];
     }
     function meshWrist(side) { return meshPoint(side === 0 ? 'wrist.L' : 'wrist.R'); }
-    return { update, setView, resize, setTrail, highlight, ready: () => ready, paddlePose, frameView, meshWrist, meshPoint };
+    function project(p) {
+      if (!p) return null;
+      const v = new THREE.Vector3(p[0], p[1], p[2]).project(cam);
+      const el = renderer.domElement;
+      const w = el.clientWidth || el.width, h = el.clientHeight || el.height;
+      return [(v.x * 0.5 + 0.5) * w, (-v.y * 0.5 + 0.5) * h, v.z];
+    }
+    function anchors() {
+      const out = {};
+      for (const k of Object.keys(lastAnchors)) out[k] = project(lastAnchors[k]);
+      const netY = project([place.x, 0.88, place.z + 0.58]);
+      if (netY) out.net = netY;
+      return out;
+    }
+    function viewCanvas() { return renderer.domElement; }
+    return { update, setView, resize, setTrail, highlight, ready: () => ready, paddlePose, frameView, meshWrist, meshPoint,
+      setLook, teachingView, setBall, anchors, project, canvas: viewCanvas, look: () => look };
   }
   root.Figure = { create };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

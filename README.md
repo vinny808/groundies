@@ -26,7 +26,8 @@ three.js, the fonts, and the human mesh are bundled with the page.
 | `index.html` | Page layout and styles. |
 | `app.js` | Page logic: decodes video frames, runs the tracker, playback, overlay drawing, joint table and chart. |
 | `analysis.js` | Pure functions, no DOM. Swing and stroke detection, metrics, tips, joint-angle series, and synthetic test clips. Runs in Node. |
-| `figure.js` | Skinned 3D human, paddle, court, and hand-path trail, drawn with the bundled three.js. |
+| `figure.js` | Skinned 3D human, paddle, court, and hand-path trail, drawn with the bundled three.js. The default look is a dark wireframe mannequin. |
+| `annotate.js` | Teaching overlays: headline, step caption, label arrows, highlights, and a net guide line. |
 | `paddle.js` | Browser paddle finder. Uses the tracked hand as a prior and marks each frame measured or estimated. |
 | `court.js` | Court-line check and player placement from the feet in the video. |
 | `models/human.glb` | Skinned human mesh built from the MakeHuman CC0 base mesh, rig, weights, and CC0 clothes, hair, eyes, and brows. See `models/LICENSE.txt`. |
@@ -53,7 +54,7 @@ three.js, the fonts, and the human mesh are bundled with the page.
 4. `SwingLab.analyze()` in `analysis.js` returns swings with phases (setup, top, impact,
    finish, or start, contact, finish), metrics, tips, and a degrees-per-frame series for 30
    joint movements.
-5. The page draws the overlay, the 3D figure on a simple court, the joint table and the chart.
+5. The page draws the overlay, the 3D figure, the joint table and the chart. The default 3D look is a dark wireframe mannequin with an orange paddle, a simple net, and a dark blue background. The clothed figure and court remain available. Teaching overlays can be added on the 3D view and exported as a vertical 1080×1920 clip.
 
 ## What has been checked
 
@@ -63,7 +64,7 @@ three.js, the fonts, and the human mesh are bundled with the page.
   stroke. Those checks were done before this change.
 - Joint-angle sign conventions (flexion +, extension −, pronation +, and so on) are correct on
   posed test figures.
-- The example swing and the example pickleball strokes render as a skinned 3D human.
+- The example swing and the example pickleball strokes render as a skinned 3D human. The default 3D look is the wireframe mannequin.
 - The paddle finder, smoothing, and court placement are covered by Node tests on synthetic
   pictures. Known paddle poses (up, to the side, toward the camera, face open and closed) are
   checked in Node and in a headless browser against the rendered 3D orientation.
