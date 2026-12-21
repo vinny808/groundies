@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Groundies</title>
+<style>
+  :root { --bg:#10141a; --card:#19202a; --line:#2a3442; --text:#eef2f6; --dim:#9aa7b6; --accent:#ffd23f; --ok:#6fdc8c; --bad:#ff7b72; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:20px 16px 60px; }
+  h1 { font-size:28px; margin:6px 0 2px; letter-spacing:-0.5px; }
+  h1 span { color:var(--accent); }
+  .sub { color:var(--dim); margin:0 0 18px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin:14px 0; }
+  .card h2 { font-size:17px; margin:0 0 10px; }
+  label { display:block; color:var(--dim); font-size:14px; margin:10px 0 4px; }
+  input[type=password], input[type=text], input[type=number] { width:100%; padding:12px; border-radius:10px; border:1px solid var(--line); background:#0d1117; color:var(--text); font-size:16px; }
+  input[type=range] { width:100%; }
+  button { width:100%; padding:14px; border:0; border-radius:12px; background:var(--accent); color:#1a1400; font-size:17px; font-weight:700; margin-top:12px; }
+  button.ghost { background:transparent; color:var(--text); border:1px solid var(--line); font-weight:600; }
+  button:disabled { opacity:.45; }
+  video { width:100%; border-radius:10px; background:#000; display:block; }
+  .row { display:flex; gap:10px; align-items:center; }
+  .row > * { flex:1; }
+  .check { display:flex; gap:10px; align-items:flex-start; margin-top:12px; color:var(--text); font-size:15px; }
+  .check input { width:22px; height:22px; flex:none; margin-top:1px; }
+  .msg { margin-top:10px; font-size:15px; }
+  .bad { color:var(--bad); } .ok { color:var(--ok); } .dim { color:var(--dim); }
+  .bar { height:8px; background:#0d1117; border-radius:99px; overflow:hidden; margin-top:12px; }
+  .bar i { display:block; height:100%; width:0; background:var(--accent); transition:width .6s; }
+  table { width:100%; border-collapse:collapse; font-size:15px; }
+  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--dim); font-weight:600; font-size:13px; }
+  .hidden { display:none; }
+  footer { color:var(--dim); font-size:13px; text-align:center; margin-top:26px; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Ground<span>ies</span></h1>
+  <p class="sub">Upload a pickleball clip. Get 3D players and paddles, the ball's path, each hit, and ball speed.</p>
+
+  <div class="card" id="codeCard">
+    <h2>Access code</h2>
+    <input type="password" id="code" autocomplete="off" placeholder="Your Groundies access code">
+    <button id="saveCode">Continue</button>
+    <div class="msg bad" id="codeMsg"></div>
+  </div>
+
+  <div class="card hidden" id="pickCard">
+    <h2>1. Choose a video</h2>
+    <input type="file" id="file" accept="video/*">
+    <p class="dim" style="font-size:14px;margin:8px 0 0">Film sideways (landscape) with the whole play in view. On iPhone, picking from <b>Files</b> sends the original; picking from Photos may shrink it.</p>
+    <div id="trim" class="hidden">
+      <label>2. Scrub to where the point starts</label>
+      <video id="preview" controls playsinline muted></video>
+      <div class="row">
+        <div><label>Start (seconds)</label><input type="number" id="start" min="0" step="0.1" value="0"></div>
+        <div><label>Length: <b id="lenv">8</b> s</label><input type="range" id="len" min="3" max="__MAX_SECONDS__" step="1" value="8"></div>
+      </div>
+      <button class="ghost" id="useNow">Use the video's current position as the start</button>
+      <label class="check"><input type="checkbox" id="slowmo"><span>This clip is already slow motion (a replay or slow-mo recording). Leave off for normal-speed video.</span></label>
+      <button id="go">Analyze</button>
+      <p class="dim" style="font-size:14px;margin:8px 0 0">Takes roughly 5 to 12 minutes and uses your Modal credit (about 10 to 20 cents for 12 seconds of video).</p>
+    </div>
+    <div class="msg bad" id="pickMsg"></div>
+  </div>
+
+  <div class="card hidden" id="progCard">
+    <h2 id="progTitle">Working</h2>
+    <div id="progStep" class="msg">Uploading</div>
+    <div class="bar"><i id="progBar"></i></div>
+    <div class="msg dim" id="progTime"></div>
+    <div class="msg dim">You can leave this page open in the background. If you close it, reopen this page later and it will pick the job back up.</div>
+  </div>
+
+  <div class="card hidden" id="resCard">
+    <h2>Breakdown</h2>
+    <video id="result" controls playsinline loop></video>
+    <a id="dl" download="groundies-breakdown.mp4"><button class="ghost">Save the video</button></a>
+    <div id="summary" class="msg dim"></div>
+    <div id="shotsWrap" class="hidden" style="margin-top:14px">
+      <h2>Shots</h2>
+      <table id="shots"></table>
+    </div>
+    <button id="again">Analyze another clip</button>
+  </div>
+
+  <footer>Groundies v__VERSION__ · updated __UPDATED__</footer>
+</main>
+<script>
+const ANALYZE_URL = "__ANALYZE_URL__";
+const $ = id => document.getElementById(id);
+const mem = {};                                   // fallback when storage is unavailable
+const store = { get(k){ try { return localStorage.getItem(k) ?? mem[k]; } catch(e){ return mem[k]; } },
+                set(k,v){ mem[k]=v; try { localStorage.setItem(k,v); } catch(e){} },
+                del(k){ delete mem[k]; try { localStorage.removeItem(k); } catch(e){} } };
+let code = store.get("g_code") || "";
+let poll = null, t0 = 0;
+const H = () => ({ "X-Access-Code": code });
+const show = (id, on=true) => $(id).classList.toggle("hidden", !on);
+const STEPS = ["Uploaded","Preparing the clip","Finding people and paddles","Fitting 3D bodies","Outlining paddles","Saving","Tracking the ball","Drawing the breakdown video","Done"];
+
+async function tryCode() {
+  $("codeMsg").textContent = "";
+  try {
+    const r = await fetch("api/check", { method:"POST", headers:H() });
+    if (!r.ok) throw new Error();
+    store.set("g_code", code); show("codeCard", false); show("pickCard");
+    const j = store.get("g_job"); if (j) watch(j);
+  } catch(e) { $("codeMsg").textContent = "That code didn't work."; show("codeCard"); }
+}
+$("saveCode").onclick = () => { code = $("code").value.trim(); if (code) tryCode(); };
+if (code) tryCode();
+
+$("file").onchange = () => {
+  const f = $("file").files[0]; $("pickMsg").textContent = "";
+  if (!f) return;
+  $("preview").src = URL.createObjectURL(f); show("trim");
+};
+$("len").oninput = () => $("lenv").textContent = $("len").value;
+$("useNow").onclick = () => $("start").value = $("preview").currentTime.toFixed(1);
+
+$("go").onclick = async () => {
+  const f = $("file").files[0]; if (!f) return;
+  if (f.size > 600e6) { $("pickMsg").textContent = "That file is over 600 MB. Trim it on your phone first."; return; }
+  $("go").disabled = true; show("pickCard", false); show("progCard"); show("resCard", false);
+  $("progTitle").textContent = "Working"; $("progStep").className = "msg"; $("progStep").textContent = "Uploading " + (f.size/1e6).toFixed(0) + " MB"; $("progBar").style.width = "3%"; t0 = Date.now();
+  try {
+    const q = new URLSearchParams({ start:$("start").value||"0", seconds:$("len").value, slowmo:$("slowmo").checked?1:0, name:f.name });
+    const r = await fetch("api/upload?" + q, { method:"POST", headers:H(), body:f });
+    if (!r.ok) throw new Error((await r.json().catch(()=>({}))).detail || "Upload failed");
+    const { job } = await r.json();
+    store.set("g_job", job);
+    fetch(ANALYZE_URL + "/run/" + job, { method:"POST", headers:H() }).catch(()=>{});   // long call; progress comes from status
+    watch(job);
+  } catch(e) { fail(e.message); }
+  $("go").disabled = false;
+};
+
+function fail(m) { clearInterval(poll); store.del("g_job"); $("progTitle").textContent = "Couldn't finish"; $("progStep").className = "msg bad"; $("progStep").textContent = m; $("progBar").style.width = "0"; show("progCard"); show("pickCard"); }
+
+function watch(job) {
+  show("pickCard", false); show("progCard"); if (!t0) t0 = Date.now();
+  clearInterval(poll);
+  const tick = async () => {
+    try {
+      const r = await fetch("api/status/" + job, { headers:H() });
+      if (r.status === 404) return fail("That job is no longer available.");
+      if (!r.ok) return;
+      const s = await r.json();
+      const i = Math.max(0, STEPS.findIndex(x => (s.step||"").startsWith(x)));
+      $("progStep").textContent = s.step || "Starting";
+      $("progBar").style.width = Math.max(5, Math.round(100 * i / (STEPS.length - 1))) + "%";
+      const begun = s.started ? s.started*1000 : t0;
+      $("progTime").textContent = Math.round((Date.now() - begun)/1000) + " s so far";
+      if (s.state === "uploaded" && Date.now()/1000 - s.updated > 20)                    // analysis never started: ask again
+        fetch(ANALYZE_URL + "/run/" + job, { method:"POST", headers:H() }).catch(()=>{});
+      if (s.state === "running" && Date.now()/1000 - s.updated > 900) return fail("The analysis stopped responding. Try again.");
+      if (s.state === "error") return fail(s.step || "Something went wrong.");
+      if (s.state === "done") { clearInterval(poll); done(job, s); }
+    } catch(e) {}
+  };
+  tick(); poll = setInterval(tick, 5000);
+}
+
+async function done(job, s) {
+  $("progStep").textContent = "Loading the video";
+  const v = await fetch("api/video/" + job, { headers:H() });
+  if (!v.ok) return fail("The video could not be loaded.");
+  const url = URL.createObjectURL(await v.blob());
+  $("result").src = url; $("dl").href = url;
+  const m = s.summary || {};
+  $("summary").textContent = (m.players||0) + " player" + (m.players===1?"":"s") + " tracked over " + (m.frames||0) + " frames. Took " + (m.gpu_seconds||"?") + " s of GPU time.";
+  show("shotsWrap", false);
+  try {
+    const r = await fetch("api/shots/" + job, { headers:H() });
+    if (r.ok) table(await r.json());
+  } catch(e) {}
+  show("progCard", false); show("resCard"); t0 = 0;
+}
+
+function table(d) {
+  const ev = d.events || []; if (!ev.length) { $("summary").textContent += " No hits or bounces were found."; return; }
+  const cell = t => { const td = document.createElement("td"); td.textContent = t; return td; };
+  const tb = $("shots"); tb.textContent = "";
+  const hr = document.createElement("tr"); ["Time","Event","Player","Shot","Speed","Lands"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.appendChild(th); }); tb.appendChild(hr);
+  for (const e of ev) {
+    const tr = document.createElement("tr");
+    const hit = e.event === "hit";
+    tr.appendChild(cell(e.t.toFixed(2) + " s")); tr.appendChild(cell(hit ? "Hit" : "Bounce")); tr.appendChild(cell(e.player || ""));
+    tr.appendChild(cell(hit ? [e.wing && !/unclear/.test(e.wing) ? e.wing : "", e.shot].filter(Boolean).join(" ") : (e.zone || "")));
+    tr.appendChild(cell(e.speed_mph != null ? e.speed_mph + " mph" : ""));
+    tr.appendChild(cell(hit ? (e.lands_from_net_ft != null ? e.lands_from_net_ft + " ft past net" : "") : (e.from_net_ft != null ? e.from_net_ft + " ft from net" + (e.in_court === false ? " (out)" : "") : "")));
+    tb.appendChild(tr);
+  }
+  const c = d.camera || {};
+  if (!c.court_found) $("summary").textContent += " Court lines weren't found from this camera angle, so speed and landing spots are left out.";
+  show("shotsWrap");
+}
+
+$("again").onclick = () => { store.del("g_job"); show("resCard", false); show("pickCard"); show("trim", false); $("file").value = ""; };
+</script>
+</body>
+</html>

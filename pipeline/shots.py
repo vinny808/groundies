@@ -23,17 +23,32 @@ def court_homography(frame):
     gs=[gs[0],gs[-1]]
     far,centre=fit(gh[0]),fit(gh[1]); kit,base=fit(gs[0]),fit(gs[1]); X=lambda a,b:(lambda p:p[:2]/p[2])(np.cross(a,b))
     img=np.array([X(far,kit),X(far,base),X(centre,base),X(centre,kit)],np.float32); crt=np.array([[7,0],[22,0],[22,10],[7,10]],np.float32)
+    if not np.isfinite(img).all(): raise ValueError('court lines not found')
+    w_=np.linalg.norm(img[1]-img[0]); h_=np.linalg.norm(img[3]-img[0])
+    if w_<0.12*W or h_<0.02*H or cv2.contourArea(img)<0.002*W*H or not cv2.isContourConvex(img.reshape(-1,1,2)): raise ValueError('court lines not found')
     return cv2.getPerspectiveTransform(img,crt),img
+def find_court(clip,T,ref='auto'):
+    """Try a few frames until the court lines are found. Returns (Hm, corners, frame, ref) or (None, None, frame, ref)."""
+    refs=[int(ref)] if str(ref)!='auto' else [int(T*q) for q in (0.5,0.3,0.7,0.1,0.9)]; fr=None
+    for r in refs:
+        cap=cv2.VideoCapture(clip); cap.set(cv2.CAP_PROP_POS_FRAMES,r); ok,fr=cap.read()
+        if not ok: continue
+        try:
+            Hm,corners=court_homography(fr); return Hm,corners,fr,r
+        except Exception: continue
+    return None,None,fr,refs[0]
 def to_court(Hm,p): q=Hm@np.array([p[0],p[1],1.0]); return q[:2]/q[2]
 def analyse(D,clip,ref):
     _,ball,keep,C,pan=track.run(clip,f'{D}/shot.npz'); Z=np.load(f'{D}/shot.npz'); shp=tuple(Z['mshape']); masks=np.ascontiguousarray(np.unpackbits(Z['masks'],axis=-1)[...,:shp[3]]).view(bool)
     W,H=[int(v) for v in Z['WH']]; K2=Z['pred_keypoints_2d']; K3=Z['pred_keypoints_3d']; T=len(C); ev,S=track.events(ball,C,masks,W/1280)
-    cap=cv2.VideoCapture(clip); cap.set(cv2.CAP_PROP_POS_FRAMES,ref); ok,fr=cap.read(); Hm,corners=court_homography(fr)
+    Hm,corners,fr,ref=find_court(clip,T,ref); has=Hm is not None
     toref=lambda p,f:(C[ref]@np.linalg.inv(C[f])@np.array([p[0],p[1],1.0]))[:2]; out=[]; names=['Blue','Orange','Green','Pink']
     for e in ev:
         f=e['frame']
         if e['kind']=='bounce':
-            c=to_court(Hm,toref(ball[f],f)); out.append(dict(frame=int(f),t=round(f/30,2),event='bounce',from_net_ft=round(float(c[0]),1),from_far_sideline_ft=round(float(c[1]),1),in_court=bool(0<=c[0]<=22 and 0<=c[1]<=20),zone='kitchen' if c[0]<7 else 'service court'))
+            d=dict(frame=int(f),t=round(f/30,2),event='bounce')
+            if has: c=to_court(Hm,toref(ball[f],f)); d.update(from_net_ft=round(float(c[0]),1),from_far_sideline_ft=round(float(c[1]),1),in_court=bool(0<=c[0]<=22 and 0<=c[1]<=20),zone='kitchen' if c[0]<7 else 'service court')
+            out.append(d)
         if e['kind']=='hit':
             p=e['player']; k2=K2[p,f]; k3=K3[p,f]; b=ball[f]; nose=k2[0]; ank=(k2[13]+k2[14])/2; hgt=abs(ank[1]-nose[1])
             ys,xs=np.where(masks[p,f]); pc=np.array([xs.mean()*2,ys.mean()*2]) if len(xs) else b
@@ -49,11 +64,11 @@ def analyse(D,clip,ref):
             if after: ys_=[toref(ball[i],i)[1] for i in after]; rise=(toref(b,f)[1]-min(ys_))/hgt
             overhead=b[1]<nose[1]-0.05*hgt; va=np.array(e['v_after'])
             kind='overhead smash' if overhead and va[1]>0 else ('overhead' if overhead else ('lob' if rise>1.2 else 'drive or drop'))
-            foot=to_court(Hm,toref(ank,f)); side_ct='right side' if toref(ank,f)[0]>corners[0][0]-1 else 'left side'
+            foot=to_court(Hm,toref(ank,f)) if has else None; side_ct=('right side' if toref(ank,f)[0]>corners[0][0]-1 else 'left side') if has else 'unknown'
             d=dict(frame=int(f),t=round(f/30,2),event='hit',player=names[p],hand=hand,hand_share=round(float(np.mean(votes)),2),wing=('two-handed, side unclear' if both and abs(side)<0.15 else ('side unclear' if abs(side)<0.15 else ('two-handed ' if both else '')+wing)),side_m=round(side,2),shot=kind,ball_rise_in_body_heights=round(float(rise),2),contact_height='above head' if overhead else ('above waist' if b[1]<(k2[9][1]+k2[10][1])/2 else 'below waist'))
             if side_ct=='right side': d['feet_from_net_ft']=round(float(foot[0]),1); d['feet_from_far_sideline_ft']=round(float(foot[1]),1)
             out.append(d)
-    return out,Hm,corners,fr,ball,C
+    return out,Hm,corners,fr,ball,C,ref
 def add_flight(D,out,Hm,ball,C,ref,fps_real=None):
     """3D flight of the ball after each hit: real speed, peak height, landing spot, and shot type from the 3D path."""
     import speed as SP, fitball as FB
@@ -101,11 +116,17 @@ def add_flight(D,out,Hm,ball,C,ref,fps_real=None):
         else: o['shot']='drive'
     return info
 if __name__=='__main__':
-    D,clip,ref=sys.argv[1],sys.argv[2],int(sys.argv[3]); out,Hm,corners,fr,ball,C=analyse(D,clip,ref)
-    info=add_flight(D,out,Hm,ball,C,ref,float(sys.argv[4]) if len(sys.argv)>4 else None); print(json.dumps(info))
+    D,clip,ref=sys.argv[1],sys.argv[2],sys.argv[3]; out,Hm,corners,fr,ball,C,ref=analyse(D,clip,ref)
+    from version import VERSION, UPDATED
+    info=dict(court_found=Hm is not None)
+    if Hm is not None:
+        try: info.update(add_flight(D,out,Hm,ball,C,ref,float(sys.argv[4]) if len(sys.argv)>4 else None))
+        except Exception as e: info['flight_error']=str(e)[:200]
+    print(json.dumps(info))
     for o in out: print(json.dumps(o))
-    from version import VERSION, UPDATED; json.dump(dict(version=VERSION,updated=UPDATED,camera=info,events=out),open(f'{D}/shots.json','w'),indent=1); vis=fr.copy()
-    Hi=np.linalg.inv(Hm); g=lambda x,y:(lambda q:(int(q[0]/q[2]),int(q[1]/q[2])))(Hi@np.array([x,y,1.0]))
-    for a,b in [((0,0),(22,0)),((0,10),(22,10)),((0,20),(22,20)),((7,0),(7,20)),((22,0),(22,20)),((0,0),(0,20))]: cv2.line(vis,g(*a),g(*b),(0,255,255),3,cv2.LINE_AA)
-    for a,b in [((0,0),(-22,0)),((0,20),(-22,20)),((-7,0),(-7,20)),((-22,0),(-22,20)),((-7,10),(-22,10))]: cv2.line(vis,g(*a),g(*b),(255,200,0),2,cv2.LINE_AA)
-    cv2.imwrite(f'{D}/court.jpg',cv2.resize(vis[300:1150],None,fx=0.68,fy=0.68),[cv2.IMWRITE_JPEG_QUALITY,85])
+    json.dump(dict(version=VERSION,updated=UPDATED,ball_frames=int(np.isfinite(ball[:,0]).sum()),frames=int(len(C)),camera=info,events=out),open(f'{D}/shots.json','w'),indent=1)
+    if Hm is not None:
+        vis=fr.copy(); Hi=np.linalg.inv(Hm); g=lambda x,y:(lambda q:(int(q[0]/q[2]),int(q[1]/q[2])))(Hi@np.array([x,y,1.0]))
+        for a_,b_ in [((0,0),(22,0)),((0,10),(22,10)),((0,20),(22,20)),((7,0),(7,20)),((22,0),(22,20)),((0,0),(0,20))]: cv2.line(vis,g(*a_),g(*b_),(0,255,255),3,cv2.LINE_AA)
+        for a_,b_ in [((0,0),(-22,0)),((0,20),(-22,20)),((-7,0),(-7,20)),((-22,0),(-22,20)),((-7,10),(-22,10))]: cv2.line(vis,g(*a_),g(*b_),(255,200,0),2,cv2.LINE_AA)
+        cv2.imwrite(f'{D}/court.jpg',cv2.resize(vis,(1280,int(1280*vis.shape[0]/vis.shape[1]))),[cv2.IMWRITE_JPEG_QUALITY,85])
