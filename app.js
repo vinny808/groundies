@@ -6,7 +6,7 @@
   const vid = $('vid'), cv = $('overlay'), ctx = cv.getContext('2d'), stage = $('stage');
   const COLORS = { back: '#d7e23a', down: '#ff7a59', follow: '#ffffff' };
   const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28]];
-  const MAX_SECONDS = 60, MAX_SAMPLES = 360, PICKLE_FPS = 30;
+  const MAX_SECONDS = 60, MAX_SAMPLES = 360, PICKLE_FPS = 30, PICKLE_SECONDS = 20;
 
   const st = { yaw: 0.38 + Math.PI, pitch: -0.06, three: false, joint: 'twist', mode: 'example', input: null, result: null, swing: 0, t: 0, playing: false, rate: 0.5, busy: false, cancel: false, lastTick: 0, look: 'wireframe', ann: [], exporting: false };
   let pose = null, onPose = null, fig = null, figTried = false;
@@ -546,7 +546,11 @@
         }
         return { frames, world, times, width: W, height: H };
       };
-      const sample = async (t0, t1, step, label, onFrame) => {
+      // Frames are read by seeking, one at a time. Reading them while the video plays drops
+      // frames whenever tracking is slower than real time (4 of 360 on a slow browser), and the
+      // paddle picture is then taken from a later frame than the body pose.
+      const sample = (t0, t1, step, label, onFrame) => sampleSeek(t0, t1, step, label, onFrame);
+      const samplePlaying = async (t0, t1, step, label, onFrame) => { // kept for reference, not used
         const copy = a => a ? a.map(q => ({ x: q.x, y: q.y, z: q.z, visibility: q.visibility })) : null;
         const frames = [], world = [], times = [];
         const nWant = Math.max(2, Math.floor((t1 - t0) / step));
@@ -602,14 +606,15 @@
       let input;
       if (golf) input = await sample(0, dur, coarse, coarse > 1 / 30 ? 'Finding your swing' : 'Tracking');
       else { // pickleball: cover the clip. Strokes are quick, so keep about 30 samples a second.
-        const span = dur, step = Math.max(1 / PICKLE_FPS, span / Math.max(MAX_SAMPLES, Math.ceil(span * PICKLE_FPS)));
-        input = await sample(0, span, step, 'Tracking', onPickleFrame);
+        const full = isFinite(vid.duration) ? vid.duration : dur, from = Math.max(0, Math.min(+$('startAt').value || 0, full - 1));
+        const span = Math.min(PICKLE_SECONDS, full - from), step = 1 / PICKLE_FPS;
+        input = await sample(from, from + span, step, 'Tracking', onPickleFrame);
         if (paddleRight.length === input.frames.length) {
           input.paddleLeft = PaddleTrack.smoothTrack(paddleLeft, input.times);
           input.paddleRight = PaddleTrack.smoothTrack(paddleRight, input.times);
           input.paddle = input.paddleRight;
         }
-        if (isFinite(vid.duration) && vid.duration > MAX_SECONDS + 0.5) later = `Only the first ${MAX_SECONDS} seconds were analysed.`;
+        if (full > from + span + 0.5) later = `Analysed ${Math.round(from)}–${Math.round(from + span)} s of a ${Math.round(full)} s video. Change "Start at" and choose the video again to see another part.`;
       }
       // Court lines: try a few frames. If they are not reliable, placement falls back to the feet.
       if (!golf && window.CourtPlace) {
