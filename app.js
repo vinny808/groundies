@@ -8,8 +8,9 @@
   const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28]];
   const MAX_SECONDS = 60, MAX_SAMPLES = 360, PICKLE_FPS = 30;
 
-  const st = { yaw: 0.5, pitch: 0.14, three: false, joint: 'twist', mode: 'example', input: null, result: null, swing: 0, t: 0, playing: false, rate: 0.5, busy: false, cancel: false, lastTick: 0 };
+  const st = { yaw: 0.38 + Math.PI, pitch: -0.06, three: false, joint: 'twist', mode: 'example', input: null, result: null, swing: 0, t: 0, playing: false, rate: 0.5, busy: false, cancel: false, lastTick: 0, look: 'wireframe', ann: [], exporting: false };
   let pose = null, onPose = null, fig = null, figTried = false;
+  const teachCv = $('teach'), teachCtx = teachCv.getContext('2d');
 
   const pick = name => document.querySelector(`input[name="${name}"]:checked`).value;
   function say(text) { const m = $('msg'); m.textContent = text || ''; m.hidden = !text; }
@@ -156,7 +157,16 @@
 
   /* ---------- 3D mannequin (three.js), with the flat figure as a fallback ---------- */
   function getFigure() {
-    if (!figTried) { figTried = true; try { fig = window.Figure ? Figure.create($('three')) : null; } catch (e) { fig = null; } if (fig) { loadTrail(); if (st.result && st.result.angles) fig.highlight(st.joint); } }
+    const canvas = $('three');
+    if (!figTried) {
+      if (stage.clientWidth < 2 || stage.clientHeight < 2) return null;
+      figTried = true;
+      const fresh = document.createElement('canvas');
+      fresh.id = 'three';
+      canvas.replaceWith(fresh);
+      try { fig = window.Figure ? Figure.create(fresh) : null; } catch (e) { fig = null; }
+      if (fig) { loadTrail(); if (st.result && st.result.angles) fig.highlight(st.joint); }
+    }
     return fig;
   }
   const RGB = { back: [0.84, 0.89, 0.23], down: [1, 0.48, 0.35], follow: [1, 1, 1] };
@@ -167,7 +177,33 @@
     for (let q = ph.start; q <= ph.finish; q++) { pts.push([h.x[q], h.y[q], h.z[q]]); cols.push(q < top ? RGB.back : q < ph.impact ? RGB.down : RGB.follow); }
     fig.setTrail(pts, cols, res.track.feetY);
   }
-  function sizeFigure() { if (fig && st.three) fig.resize(Math.max(2, stage.clientWidth), Math.max(2, stage.clientHeight)); }
+  function sizeFigure() {
+    if (!(fig && st.three)) return;
+    const w = Math.max(2, stage.clientWidth), h = Math.max(2, stage.clientHeight);
+    fig.resize(w, h);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    teachCv.width = Math.round(w * dpr); teachCv.height = Math.round(h * dpr);
+    teachCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function drawTeach() {
+    if (!st.three || !window.TeachOverlay) { teachCtx.clearRect(0, 0, teachCv.width, teachCv.height); return; }
+    const w = stage.clientWidth, h = stage.clientHeight;
+    TeachOverlay.draw(teachCtx, w, h, st.ann, fig && fig.anchors ? fig.anchors() : null);
+  }
+  function renderAnnList() {
+    const list = $('annList'); if (!list) return;
+    list.replaceChildren(...st.ann.map((item, i) => {
+      const li = el('li');
+      const label = item.type === 'headline' ? 'Headline: ' + item.text
+        : item.type === 'caption' ? 'Caption: ' + item.text
+        : item.type === 'label' ? 'Label: ' + item.text
+        : item.type === 'highlight' ? 'Highlight: ' + item.target
+        : 'Net guide line';
+      const b = el('button', '', 'Remove'); b.type = 'button';
+      b.onclick = () => { st.ann.splice(i, 1); renderAnnList(); draw(); };
+      li.append(el('span', '', label), b); return li;
+    }));
+  }
   function updateNotes() {
     const pickle = pick('sport') !== 'golf', on = st.three && fig && pickle;
     const note = $('paddleNote'), court = $('courtNote');
@@ -195,6 +231,8 @@
     cv.width = Math.round(W * k); cv.height = Math.round(H * k);
     stage.style.aspectRatio = W + ' / ' + H;
     stage.style.maxWidth = Math.round(540 * W / H) + 'px';
+    stage.dataset.aspect = W + ' / ' + H;
+    stage.dataset.maxw = String(Math.round(540 * W / H));
   }
   function sampleAt(tr, t) {
     const T = tr.times; let lo = 0, hi = T.length - 1;
@@ -250,11 +288,15 @@
     const res = st.result; if (!res || !res.track) { ctx.clearRect(0, 0, cv.width, cv.height); return; }
     updateNow(sampleAt(res.track, st.t).i);
     if (st.three && res.track.w) {
-      const f = getFigure(); if (!f) return draw3d(res);
+      const f = getFigure();
+      if (!f) { if (!figTried) requestAnimationFrame(draw); return draw3d(res); }
+      if (!f.ready()) { requestAnimationFrame(draw); return; }
       const s3 = sampleAt(res.track, st.t), sw3 = res.swings[st.swing], pickle = pick('sport') !== 'golf';
+      if (f.setLook && f.look && f.look() !== st.look) f.setLook(st.look);
       f.setView(-st.yaw, st.pitch);
       f.update(res.track, s3.i, s3.u, { paddle: pickle ? ((res.handUsed || pick('hand')) === 'left' ? 0 : 1) : -1,
         trailUpTo: sw3 && s3.i >= sw3.phases.start ? Math.min(s3.i, sw3.phases.finish) - sw3.phases.start + 1 : 0 });
+      drawTeach();
       updateNotes();
       return;
     }
@@ -609,13 +651,95 @@
 
   function setThree(on) {
     st.three = on; stage.classList.toggle('three', on); $('viewAngles').hidden = !on;
+    if ($('lookField')) $('lookField').hidden = !on;
+    if ($('teachCard')) $('teachCard').hidden = !on;
+    if (on) { stage.style.aspectRatio = '9 / 16'; stage.style.maxWidth = '360px'; }
+    else if (stage.dataset.aspect) { stage.style.aspectRatio = stage.dataset.aspect; stage.style.maxWidth = stage.dataset.maxw + 'px'; }
+    $('three').hidden = !on;
     const useGl = on && !!getFigure();
     $('three').hidden = !useGl; cv.hidden = useGl; vid.style.visibility = on ? 'hidden' : '';
+    teachCv.hidden = !useGl;
+    if (on && useGl && fig.setLook) fig.setLook(st.look);
     updateNotes();
     sizeFigure(); draw();
   }
   document.querySelectorAll('input[name="stageView"]').forEach(r => r.addEventListener('change', () => setThree(pick('stageView') === '3d')));
-  $('viewAngles').querySelectorAll('button').forEach(b => b.onclick = () => { st.yaw = b.dataset.yaw * Math.PI / 180; st.pitch = b.dataset.pitch * Math.PI / 180; draw(); });
+  $('viewAngles').querySelectorAll('button').forEach(b => b.onclick = () => {
+    if (b.id === 'teachCam') { st.yaw = 0.38 + Math.PI; st.pitch = -0.06; if (fig && fig.teachingView) fig.teachingView(); draw(); return; }
+    st.yaw = b.dataset.yaw * Math.PI / 180; st.pitch = b.dataset.pitch * Math.PI / 180; draw();
+  });
+  document.querySelectorAll('input[name="look"]').forEach(r => r.addEventListener('change', () => {
+    st.look = pick('look');
+    if (st.look === 'wireframe') { st.yaw = 0.38 + Math.PI; st.pitch = -0.06; }
+    else { st.yaw = 0.5; st.pitch = 0.14; }
+    if (fig && fig.setLook) fig.setLook(st.look);
+    draw();
+  }));
+  function addAnn(item) { st.ann.push(item); renderAnnList(); draw(); }
+  $('addHeadline').onclick = () => { const text = $('annHeadline').value.trim(); if (text) addAnn({ type: 'headline', text }); };
+  $('addCaption').onclick = () => { const text = $('annCaption').value.trim(); if (text) addAnn({ type: 'caption', n: String(st.ann.filter(a => a.type === 'caption').length + 1), text }); };
+  $('addLabel').onclick = () => { const text = $('annLabel').value.trim(); if (text) addAnn({ type: 'label', text, target: $('annTarget').value }); };
+  $('addHighlight').onclick = () => addAnn({ type: 'highlight', target: $('annTarget').value === 'paddle' ? 'paddle' : 'wrist' });
+  $('addGuide').onclick = () => addAnn({ type: 'guide' });
+  $('loadSampleAnn').onclick = () => { st.ann = TeachOverlay.defaults(); renderAnnList(); draw(); };
+  $('clearAnn').onclick = () => { st.ann = []; renderAnnList(); draw(); };
+  $('exportReel').onclick = () => exportReel();
+
+  async function exportReel() {
+    if (st.exporting || !st.result || !st.result.track) return;
+    const f = getFigure(); if (!f) { say('3D view is not available in this browser.'); return; }
+    if (!st.three) { $('show3d').checked = true; setThree(true); }
+    const res = st.result, sw = res.swings[st.swing], tr = res.track;
+    const t0 = sw ? tr.times[sw.phases.start] : tr.times[0];
+    const t1 = sw ? tr.times[sw.phases.finish] : tr.times[tr.T - 1];
+    const W = 1080, H = 1920, fps = 30;
+    const out = document.createElement('canvas'); out.width = W; out.height = H;
+    const octx = out.getContext('2d');
+    const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+    let rec;
+    const stream = out.captureStream(0);
+    const vtrack = stream.getVideoTracks()[0];
+    try { rec = mime ? new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 6000000 }) : new MediaRecorder(stream); }
+    catch (e) { say('This browser cannot record a clip.'); return; }
+    const chunks = [];
+    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    const done = new Promise(resolve => { rec.onstop = resolve; });
+    st.exporting = true; pause();
+    $('exportNote').textContent = 'Exporting…';
+    const prev = { w: stage.clientWidth, h: stage.clientHeight };
+    f.resize(W, H);
+    rec.start(200);
+    const dur = Math.max(0.4, t1 - t0);
+    const frames = Math.max(8, Math.round(dur / Math.max(0.25, st.rate) * fps));
+    try {
+      for (let k = 0; k <= frames; k++) {
+        const t = t0 + (t1 - t0) * (k / frames);
+        st.t = t;
+        const s3 = sampleAt(tr, t), sw3 = res.swings[st.swing], pickle = pick('sport') !== 'golf';
+        f.setView(-st.yaw, st.pitch);
+        f.update(tr, s3.i, s3.u, { paddle: pickle ? ((res.handUsed || pick('hand')) === 'left' ? 0 : 1) : -1,
+          trailUpTo: sw3 && s3.i >= sw3.phases.start ? Math.min(s3.i, sw3.phases.finish) - sw3.phases.start + 1 : 0 });
+        octx.drawImage(f.canvas(), 0, 0, W, H);
+        if (window.TeachOverlay) TeachOverlay.draw(octx, W, H, st.ann, f.anchors(), false);
+        if (vtrack && vtrack.requestFrame) vtrack.requestFrame();
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        await new Promise(r => setTimeout(r, 80));
+      }
+      await new Promise(r => setTimeout(r, 250));
+      if (rec.requestData) rec.requestData();
+    } finally {
+      rec.stop(); await done;
+      f.resize(Math.max(2, prev.w), Math.max(2, prev.h));
+      st.exporting = false; sizeFigure(); draw();
+    }
+    const blob = new Blob(chunks, { type: mime || 'video/webm' });
+    if (!blob.size) { say('The clip could not be recorded in this browser.'); $('exportNote').textContent = 'Export failed.'; return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (mime || blob.type).indexOf('mp4') >= 0 ? 'groundies-reel.mp4' : 'groundies-reel.webm';
+    a.click();
+    $('exportNote').textContent = 'Saved ' + a.download + ' (' + W + '×' + H + ').';
+  }
   let dragX = null;
   stage.addEventListener('pointerdown', e => { if (st.three && e.target.tagName === 'CANVAS') { dragX = e.clientX; e.target.setPointerCapture(e.pointerId); } });
   stage.addEventListener('pointermove', e => { if (dragX !== null) { st.yaw += (e.clientX - dragX) * 0.012; dragX = e.clientX; draw(); } });

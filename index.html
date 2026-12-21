@@ -103,6 +103,8 @@ label.btn{display:block;text-align:center;background:var(--pine);color:var(--on-
 .hint{font-size:13px;color:var(--muted);align-self:center}
 #stage.three{min-height:280px}
 #stage.three canvas{pointer-events:auto;touch-action:pan-y;cursor:grab}
+#teach{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#stage.three #three{pointer-events:auto}
 #paddleNote{font-size:13px;color:var(--muted);margin:0}
 .legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--muted);margin:0;padding:0;list-style:none}
 .legend i{display:inline-block;width:18px;height:4px;border-radius:2px;vertical-align:middle;margin-right:6px}
@@ -117,9 +119,13 @@ label.btn{display:block;text-align:center;background:var(--pine);color:var(--on-
     <video id="vid" playsinline muted preload="auto" hidden></video>
     <canvas id="overlay"></canvas>
     <canvas id="three" hidden></canvas>
+    <canvas id="teach" hidden></canvas>
     <div id="busy" hidden><span id="busyText">Starting body tracking</span><progress id="prog" max="1" value="0"></progress><button type="button" id="cancel">Cancel</button></div>
   </div>
-  <div class="chips" id="viewAngles" aria-label="Viewing angle" hidden><button type="button" data-yaw="0" data-pitch="8">Front</button><button type="button" data-yaw="90" data-pitch="8">Side</button><button type="button" data-yaw="180" data-pitch="8">Behind</button><button type="button" data-yaw="0" data-pitch="80">Above</button><span class="hint">Drag the figure to turn it</span></div>
+  <div class="chips" id="viewAngles" aria-label="Viewing angle" hidden><button type="button" data-yaw="0" data-pitch="8">Front</button><button type="button" data-yaw="90" data-pitch="8">Side</button><button type="button" data-yaw="180" data-pitch="8">Behind</button><button type="button" data-yaw="0" data-pitch="80">Above</button><button type="button" id="teachCam">Teaching view</button><span class="hint">Drag the figure to turn it</span></div>
+  <fieldset id="lookField" hidden><legend>3D look</legend>
+    <div class="seg"><input type="radio" name="look" id="lookWire" value="wireframe" checked><label for="lookWire">Wireframe</label><input type="radio" name="look" id="lookCloth" value="clothed"><label for="lookCloth">Clothed</label></div>
+  </fieldset>
   <div class="transport">
     <button type="button" id="play">Play</button>
     <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Position in clip">
@@ -132,6 +138,43 @@ label.btn{display:block;text-align:center;background:var(--pine);color:var(--on-
   <ul class="legend" id="legend"></ul>
   <p id="paddleNote" hidden>The paddle on the 3D figure is posed from your hand position. It is an estimate, not a measurement.</p>
   <p id="courtNote" hidden>Court lines were not clear enough to measure, so the player is placed from the feet in the video.</p>
+</section>
+
+<style>
+#teachCard .stack{display:flex;flex-direction:column;gap:10px}
+#teachCard label{display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:600}
+#teachCard input[type=text],#teachCard select{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit}
+#teachCard .tools{display:flex;flex-wrap:wrap;gap:8px}
+#teachCard .tools button,#exportReel{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+#exportReel{background:var(--pine);color:var(--on-pine);border:0;width:100%;padding:14px;font-size:16px}
+#annList{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
+#annList li{display:flex;justify-content:space-between;gap:8px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:14px}
+#annList button{border:0;background:none;color:var(--work);font:600 13px var(--body)}
+#exportNote{font-size:13px;color:var(--muted);margin:0}
+</style>
+<section class="card" id="teachCard" aria-label="Teaching clip" hidden>
+  <h2>Teaching clip</h2>
+  <p class="fine">Add captions and arrows over the 3D figure, then export a vertical 1080×1920 clip. The ball is a scene prop, not a tracked ball.</p>
+  <div class="stack">
+    <label>Headline<input type="text" id="annHeadline" maxlength="80" placeholder="Cross-court dink: 3 things"></label>
+    <label>Step caption<input type="text" id="annCaption" maxlength="90" placeholder="Paddle below the net, tip down"></label>
+    <div class="row">
+      <label>Label text<input type="text" id="annLabel" maxlength="40" placeholder="Tip down"></label>
+      <label>Point at<select id="annTarget"><option value="paddle">Paddle</option><option value="wrist">Wrist</option><option value="rightWr">Right wrist</option><option value="leftWr">Left wrist</option><option value="chest">Chest</option></select></label>
+    </div>
+    <div class="tools">
+      <button type="button" id="addHeadline">Add headline</button>
+      <button type="button" id="addCaption">Add caption</button>
+      <button type="button" id="addLabel">Add label</button>
+      <button type="button" id="addHighlight">Highlight</button>
+      <button type="button" id="addGuide">Net guide line</button>
+      <button type="button" id="loadSampleAnn">Sample overlays</button>
+      <button type="button" id="clearAnn">Clear</button>
+    </div>
+    <ul id="annList"></ul>
+    <button type="button" id="exportReel">Export vertical clip</button>
+    <p id="exportNote">Export plays the current stroke and saves a video of the 3D view with these overlays.</p>
+  </div>
 </section>
 
 <style>
@@ -186,6 +229,7 @@ label.btn{display:block;text-align:center;background:var(--pine);color:var(--on-
 <script src="paddle.js"></script>
 <script src="court.js"></script>
 <script src="figure.js"></script>
+<script src="annotate.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
