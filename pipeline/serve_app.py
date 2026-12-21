@@ -30,8 +30,9 @@ JOBS = "/data/jobs"
 
 def _check(code):
     import hmac, os
-    want = os.environ.get("ACCESS_CODE", "")
-    return bool(want) and bool(code) and hmac.compare_digest(str(code).encode(), want.encode())
+    want = os.environ.get("ACCESS_CODE", "").strip()          # stray spaces or a newline from the dashboard don't count
+    code = str(code or "").strip()
+    return bool(want) and bool(code) and hmac.compare_digest(code.encode(), want.encode())
 
 
 def _job_ok(job):
