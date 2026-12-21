@@ -1,0 +1,159 @@
+import sys, os, json, time, subprocess, numpy as np, cv2
+sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import shotlib as SL, ball_track as BT
+from multiprocessing import Pool
+D=sys.argv[1] if len(sys.argv)>1 else '.'; CLIP=sys.argv[2] if len(sys.argv)>2 else f'{D}/clip.mp4'; OUT=sys.argv[3] if len(sys.argv)>3 else f'{D}/breakdown.mp4'; S={}; NAMES=['Blue','Orange','Green','Pink']
+def prep():
+    Z=np.load(f'{D}/shot.npz'); W,H=[int(v) for v in Z['WH']]; faces=Z['faces'].astype(np.int32); shp=tuple(Z['mshape']); masks=np.ascontiguousarray(np.unpackbits(Z['masks'],axis=-1)[...,:shp[3]]).view(bool)
+    P,T=shp[0],shp[1]; f=float(np.median(Z['focal_length'])); cam=Z['pred_cam_t'].astype(np.float32)
+    k=np.ones(5)/5; cam_s=np.stack([np.stack([np.convolve(np.pad(cam[p,:,c],2,mode='edge'),k,mode='valid') for c in range(3)],1) for p in range(P)])
+    V=Z['pred_vertices'].astype(np.float32)+cam_s[:,:,None,:]; K=Z['pred_keypoints_3d'].astype(np.float32)+cam[:,:,None,:]
+    frs,ball,keep,Cm,pan=BT.run(CLIP,f'{D}/shot.npz'); evs,Sb=BT.events(ball,Cm,masks,W/1280.0); hits=[e for e in evs if e['kind']=='hit']
+    print('ball found in',int(np.isfinite(ball[:,0]).sum()),'of',T,'frames | camera pan px',round(max(pan)-min(pan))); [print(' event',json.dumps(e)) for e in evs]
+    pins=[dict() for _ in range(P)]
+    for e in hits:
+        dv=np.array(e['v_after'])-np.array(e['v_before'])
+        for q in range(e['frame']-2,e['frame']+3): pins[e['player']][q]=dv
+    fits=[]; rep=[]; free=[SL.fit_paddle(K[p],masks[p],f,W,H) if pins[p] else None for p in range(P)]
+    for p in range(P):
+        R=SL.fit_paddle(K[p],masks[p],f,W,H,pins=pins[p]); fits.append(R)
+        if R is None: rep.append(None); continue
+        R['G']=R['G']+(cam_s[p]-cam[p]); o=[x for x in R['obs'] if x]
+        rep.append(dict(paddle_hand=R['dom'],frames_with_outline=int(R['measured'].sum()),tip_beyond_reach=sum(x['clamped'] for x in o),outline_len_px=round(float(np.median([x['La'] for x in o]))),outline_wid_px_med_max=[round(float(np.median([x['Wa'] for x in o]))),round(float(max(x['Wa'] for x in o)))]))
+    # floor from every player's lowest points (camera assumed still for the shot)
+    feet=np.concatenate([np.stack([v[np.argsort(-v[:,1])[:40]].mean(0) for v in V[p]]) for p in range(P)]); best=None
+    for th in np.radians(np.arange(-60,60.5,0.5)):
+        d=feet[:,1]*np.cos(th)+feet[:,2]*np.sin(th); c=np.median(d); e=np.median(np.abs(d-c))
+        if best is None or e<best[0]: best=(e,th,c)
+    e,th,c0=best; down=np.array([0,np.cos(th),np.sin(th)],np.float32); right=np.array([1,0,0],np.float32); fwd=np.cross(right,down); Mw=np.stack([right,-down,fwd])
+    tw=lambda X: (X@Mw.T)+np.array([0,c0,0],np.float32); Vw=tw(V); pc=Vw.mean(2); lo=pc.reshape(-1,3).min(0); hi=pc.reshape(-1,3).max(0); centre=np.array([(lo[0]+hi[0])/2,0.95,(lo[2]+hi[2])/2],np.float32); span=float(np.hypot(hi[0]-lo[0],hi[2]-lo[2])); dist=float(max(7.5,5.0+1.5*span)) if P<3 else float(max(9,(span/2+1.5)/0.34))
+    pad=[]
+    for p in range(P):
+        R=fits[p]
+        if R is None: pad.append(None); continue
+        Gw=tw(R['G'].astype(np.float32)); Aw=R['A'].astype(np.float32)@Mw.T; Nw=R['N'].astype(np.float32)@Mw.T
+        pitch=np.degrees(np.arcsin(np.clip(Nw[:,1],-1,1))); tip=Gw+Aw*SL.LT; sp=np.r_[0,np.linalg.norm(np.diff(tip,axis=0),axis=1)]*30; sp=np.convolve(np.pad(sp,2,mode='edge'),np.ones(5)/5,mode='valid')
+        if free[p] is not None: R['pitch_free']=np.degrees(np.arcsin(np.clip((free[p]['N'].astype(np.float32)@Mw.T)[:,1],-1,1)))
+        pad.append(dict(G=R['G'].astype(np.float32),A=R['A'].astype(np.float32),N=R['N'].astype(np.float32),Gw=Gw,Aw=Aw,Nw=Nw,pitch=pitch,speed=sp,measured=R['measured'],pitch_free=R.get('pitch_free',pitch)))
+    B=Z['boxes'].reshape(-1,4); x0,y0,x1,y1=B[:,0].min(),B[:,1].min(),B[:,2].max(),B[:,3].max(); mx=0.06*(x1-x0)+20; x0-=mx; x1+=mx; y0-=mx; y1+=mx
+    cw=max(x1-x0,(y1-y0)*16/9); ch=cw*9/16
+    if cw>=W*0.9: crop=np.array([0,0,W,H],np.float32)
+    else:
+        cx=np.clip((x0+x1)/2,cw/2,W-cw/2); cy=np.clip((y0+y1)/2,ch/2,H-ch/2); ch=min(ch,H); cw=ch*16/9; crop=np.array([cx-cw/2,max(0,cy-ch/2),cw,ch],np.float32)
+    bx=Z['boxes']; xc=np.median((bx[:,:,0]+bx[:,:,2])/2,axis=1); o=np.argsort(xc); gc=np.zeros((0,4),np.float32)
+    if P>=3 and crop[2]>=W*0.99:
+        cut=int(np.argmax(np.diff(xc[o])))+1; gl=[]
+        for g in (o[:cut],o[cut:]):
+            b=bx[g].reshape(-1,4); x0,y0,x1,y1=b[:,0].min(),b[:,1].min(),b[:,2].max(),b[:,3].max(); gh=max((y1-y0)*1.12,(x1-x0)*1.08*9/8); gw=gh*8/9
+            gx=np.clip((x0+x1)/2-gw/2,0,W-gw); gy=np.clip((y0+y1)/2-gh/2,0,H-gh); gl.append([gx,gy,gw,gh])
+        gc=np.array(gl,np.float32)
+    hf=np.array([[h_['frame'],h_['player']] for h_ in hits],int).reshape(-1,2); shots=[]
+    for h_ in hits:
+        p=h_['player']; k=h_['frame']; R=fits[p]; lab='shot'; side=''
+        if R is not None:
+            Kw=tw(K[p,k]); Gk=pad[p]['Gw'][k]; lat=Kw[6]-Kw[5]; lat[1]=0; lat/=np.linalg.norm(lat)+1e-9; chest=(Kw[5]+Kw[6])/2; off=float((Gk-chest)@lat); hgt=float(np.linalg.norm(Kw[0]-(Kw[13]+Kw[14])/2))
+            over=bool(Gk[1]>Kw[0][1]+0.05); dom=R['dom']; same=(off>0)==(dom=='right'); side='forehand' if (same or abs(off)<0.08) else 'backhand'
+            va=np.array(h_['v_after']); ang=float(np.degrees(np.arctan2(-va[1],abs(va[0])+1e-6))); hpx=float(np.median(Z['boxes'][p,:,3]-Z['boxes'][p,:,1])); spd=float(np.linalg.norm(va))/hpx
+            kind='smash' if (over and ang<5) else ('lob' if ang>20 else ('drive' if spd>0.035 else 'drop or dink'))
+            lab=('overhead '+kind) if over else (side+' '+kind)
+            shots.append(dict(time_s=round(k/30,2),player=NAMES[p],hand=dom,label=lab,side=side,overhead=over,launch_angle_in_picture_deg=round(ang),ball_speed_body_heights_per_frame=round(spd,3),face_deg=round(float(pad[p]['pitch'][k])),paddle_side_offset_m=round(off,2)))
+        else: shots.append(dict(time_s=round(k/30,2),player=NAMES[p],label=lab))
+    bn=[dict(time_s=round(b_['frame']/30,2),picture_xy=[round(float(v)) for v in ball[b_['frame']]]) for b_ in evs if b_['kind']=='bounce']
+    json.dump(dict(shots=shots,bounces=bn,ball_frames=int(np.isfinite(ball[:,0]).sum()),frames=int(T)),open(f'{D}/shots_from_picture.json','w'),indent=1); print(json.dumps(shots)); print('bounces',json.dumps(bn))
+    cs={}
+    if os.path.exists(f'{D}/shots.json'):
+        try: cs={int(e_['frame']):e_ for e_ in json.load(open(f'{D}/shots.json')).get('events',[]) if e_['event']=='hit'}
+        except Exception: cs={}
+    hl=[]
+    for h_,s_ in zip(hits,shots):
+        m_=min(cs,key=lambda q:abs(q-h_['frame'])) if cs else None; e_=cs[m_] if m_ is not None and abs(m_-h_['frame'])<=3 else None
+        hl.append(f"{e_['shot']}, {e_['speed_mph']} mph" if e_ and 'speed_mph' in e_ else s_['label'])
+    np.savez('/tmp/game_scene.npz',hlab=np.array(hl+['']),bnc=np.array([b_['frame'] for b_ in evs if b_['kind']=='bounce'],int),crop=crop,gc=gc,ballS=Sb,Cm=np.array(Cm),hits=hf,faces=faces,WH=np.array([W,H]),focal=f,centre=centre,P=P,dist=dist,
+             **{f'{k}{p}':pad[p][k] for p in range(P) if pad[p] for k in pad[p]},has=np.array([pad[p] is not None for p in range(P)]))
+    np.save('/tmp/gs_V.npy',V.astype(np.float32)); np.save('/tmp/gs_Vw.npy',Vw.astype(np.float32)); np.save('/tmp/gs_masks.npy',masks)
+    cap=cv2.VideoCapture(CLIP); os.makedirs('/tmp/gfr',exist_ok=True)
+    for i in range(T):
+        ok,fr=cap.read(); cv2.imwrite(f'/tmp/gfr/{i:04d}.png',fr)
+    return T,P,rep,dict(camera_tilt_deg=round(float(np.degrees(th)),1),floor_fit_cm=round(float(e)*100,1),focal=round(f)),pad
+def init():
+    z=np.load('/tmp/game_scene.npz'); S.update({k:z[k] for k in z.files}); S['V']=np.load('/tmp/gs_V.npy',mmap_mode='r'); S['Vw']=np.load('/tmp/gs_Vw.npy',mmap_mode='r'); S['masks']=np.load('/tmp/gs_masks.npy',mmap_mode='r')
+TINT=[(235,200,120),(120,190,240),(160,235,150),(220,150,230)]
+BARH=lambda P: (26+34*P+1)//2*2
+def draw(i):
+    faces=S['faces']; W,H=[int(v) for v in S['WH']]; f=float(S['focal']); P=int(S['P']); fr=cv2.imread(f'/tmp/gfr/{i:04d}.png'); cx0,cy0,cw,ch=[float(v) for v in S['crop']]; k=720/cw; fr=fr[int(cy0):int(cy0+ch),int(cx0):int(cx0+cw)]
+    gc=S['gc']; big=len(gc)>0; CW,CH=(int(cw),int(ch)) if big else (720,405); kk=CW/cw
+    base=fr.copy() if big else cv2.resize(fr,(720,405),interpolation=cv2.INTER_AREA); over=base.copy(); P2=lambda p: np.stack([(f*p[...,0]/p[...,2]+W/2-cx0)*kk,(f*p[...,1]/p[...,2]+H/2-cy0)*kk],-1)
+    order=np.argsort([-S['V'][p,i,:,2].mean() for p in range(P)])
+    for p in order:
+        V=S['V'][p,i]; tri=V[faces]; n=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]); n/=(np.linalg.norm(n,axis=1,keepdims=True)+1e-9)
+        SL.paint(over,P2(V),V[:,2],faces,np.tile(np.array([TINT[p%4]],np.float32),(len(faces),1)),np.abs(n[:,2])*0.8+0.2,-n[:,2],np.zeros(len(faces),bool),0.85)
+    for p in range(P):
+        m=cv2.resize(np.ascontiguousarray(S['masks'][p,i][int(cy0/2):int((cy0+ch)/2),int(cx0/2):int((cx0+cw)/2)]).astype(np.uint8),(CW,CH),interpolation=cv2.INTER_LINEAR)>0; m=cv2.dilate(m.astype(np.uint8),np.ones((3,3),np.uint8))>0; over[m]=base[m]
+        if S['has'][p]:
+            _,_,_,face=SL.paddle_tris(S[f'G{p}'][i],S[f'A{p}'][i],S[f'N{p}'][i]); cv2.polylines(over,[np.round(P2(face)*16).astype(np.int32)],True,(0,255,255),2 if big else 1,cv2.LINE_AA,shift=4)
+    Cm=S['Cm']; Sb=S['ballS']; tr=[]
+    for j in range(max(0,i-14),i+1):
+        if np.isfinite(Sb[j,0]): q=(Cm[i]@np.array([Sb[j,0],Sb[j,1],1.0]))[:2]; tr.append(((q[0]-cx0)*kk,(q[1]-cy0)*kk,j))
+    for a_,b_ in zip(tr[:-1],tr[1:]):
+        if b_[2]-a_[2]<=3: cv2.line(over,(int(a_[0]),int(a_[1])),(int(b_[0]),int(b_[1])),(255,255,255),max(1,int(round(1.5*kk*W/1280))),cv2.LINE_AA)
+    if tr and tr[-1][2]==i: cv2.circle(over,(int(tr[-1][0]),int(tr[-1][1])),max(4,int(7*kk*W/1280)),(255,255,255),max(1,int(round(1.5*kk*W/1280))),cv2.LINE_AA)
+    for hfm,hp in S['hits']:
+        if 0<=i-hfm<=24 and np.isfinite(Sb[hfm,0]):
+            q=(Cm[i]@np.array([Sb[hfm,0],Sb[hfm,1],1.0]))[:2]; cv2.circle(over,(int((q[0]-cx0)*kk),int((q[1]-cy0)*kk)),int((10+1.2*(i-hfm))*kk*W/1280),(0,0,255),max(2,int(round(2*kk*W/1280))),cv2.LINE_AA)
+    for bf in S['bnc']:
+        if 0<=i-bf<=18 and np.isfinite(Sb[bf,0]):
+            q=(Cm[i]@np.array([Sb[bf,0],Sb[bf,1],1.0]))[:2]; cv2.ellipse(over,(int((q[0]-cx0)*kk),int((q[1]-cy0)*kk)),(int(16*kk*W/1280),int(6*kk*W/1280)),0,0,360,(255,255,255),max(2,int(round(2*kk*W/1280))),cv2.LINE_AA)
+    if big:
+        zs=[cv2.resize(over[int(g[1]):int(g[1]+g[3]),int(g[0]):int(g[0]+g[2])],(360,405),interpolation=cv2.INTER_AREA if g[3]>405 else cv2.INTER_CUBIC) for g in gc]
+        cv2.line(zs[1],(0,0),(0,404),(24,20,16),2); r1=np.hstack(zs); SL.label(r1,'Zoomed in: 3D body + real paddle',30,0.62); over=cv2.resize(over,(720,405),interpolation=cv2.INTER_AREA); SL.label(over,'Whole court',30,0.62)
+    else:
+        r1=base.copy(); SL.label(r1,'Video'); SL.label(over,'3D body + real paddle (yellow: fitted 3D paddle)',30,0.62)
+    Vs=[];Fs=[];Cs=[];Tw=[]; off=0
+    for p in range(P):
+        Vw=S['Vw'][p,i]; Vs.append(Vw); Fs.append(faces+off); Cs.append(np.tile((np.array([TINT[p%4]],np.float32)*0.55+np.array([[214,222,218]],np.float32)*0.45),(len(faces),1))); Tw.append(np.zeros(len(faces),bool)); off+=len(Vw)
+        if S['has'][p]:
+            pv,pt,pc,_=SL.paddle_tris(S[f'Gw{p}'][i],S[f'Aw{p}'][i],S[f'Nw{p}'][i]); Vs.append(pv); Fs.append(pt+off); Cs.append(pc); Tw.append(np.ones(len(pt),bool)); off+=len(pv)
+    allV=np.vstack(Vs); allF=np.vstack(Fs); cols=np.vstack(Cs); two=np.concatenate(Tw); panels=[]
+    for text,yaw,elev in ([('3D view from the far side of the court',180,24)] if big else [('Side view',85,6),('From behind, raised',200,26)]):
+        Pz=360; PW=720 if big else 360; img=np.full((Pz,PW,3),(24,20,16),np.uint8); c=S['centre']; ya,el=np.radians(yaw),np.radians(elev)
+        eye=c+float(S['dist'])*np.array([np.sin(ya)*np.cos(el),np.sin(el),-np.cos(ya)*np.cos(el)],np.float32); fw=c-eye; fw/=np.linalg.norm(fw); rt=np.cross(np.array([0,1,0],np.float32),fw); rt/=np.linalg.norm(rt); up=np.cross(fw,rt); F=1000
+        def proj(q):
+            d=q-eye; z=d@fw; return np.stack([PW/2+F*(d@rt)/z,Pz/2-F*(d@up)/z],-1),z
+        gx,gz=np.floor(c[0])-9,np.floor(c[2])-9
+        for q in range(19):
+            for a0,a1 in [((gx+q,0,gz),(gx+q,0,gz+18)),((gx,0,gz+q),(gx+18,0,gz+q))]:
+                (p0,p1),zz=proj(np.array([a0,a1],np.float32))
+                if zz.min()>0.2: cv2.line(img,tuple(int(v) for v in p0),tuple(int(v) for v in p1),(74,66,56),1,cv2.LINE_AA)
+        uvw,zw=proj(allV); tw=allV[allF]; nw=np.cross(tw[:,1]-tw[:,0],tw[:,2]-tw[:,0]); nw/=(np.linalg.norm(nw,axis=1,keepdims=True)+1e-9); facing=-(nw@fw); ld=np.array([0.35,0.8,-0.45],np.float32); ld/=np.linalg.norm(ld)
+        SL.paint(img,uvw,zw,allF,cols,np.abs(nw@ld)*0.65+np.abs(facing)*0.25+0.15,facing,two); cv2.putText(img,text,(10,26),cv2.FONT_HERSHEY_SIMPLEX,0.62,(235,235,235),2,cv2.LINE_AA); panels.append(img)
+    bar=np.full((BARH(P+(1 if len(S['hits']) else 0)),720,3),(24,20,16),np.uint8)
+    for p in range(P):
+        y=34+p*34; cv2.circle(bar,(22,y-6),8,TINT[p%4],-1,cv2.LINE_AA)
+        if S['has'][p]:
+            a=float(S[f'pitch{p}'][i]); sp=float(S[f'speed{p}'][i])*2.237
+            txt=f"{NAMES[p]}: paddle face {abs(a):.0f} deg {'open' if a>=0 else 'closed'}, tip ~{sp:.0f} mph in this video"+('' if S[f'measured{p}'][i] else ' (filled in)')
+        else: txt=f"{NAMES[p]}: paddle not found"
+        cv2.putText(bar,txt,(40,y),cv2.FONT_HERSHEY_SIMPLEX,0.6,(235,235,235),2,cv2.LINE_AA)
+    past=[h for h in S['hits'] if h[0]<=i]
+    if len(S['hits']):
+        y=34+P*34
+        if past:
+            hfm,hp=past[-1]; a=float(S[f'pitch{hp}'][hfm]); cv2.putText(bar,f"HIT {len(past)}/{len(S['hits'])} {NAMES[hp]}: {S['hlab'][len(past)-1]}, face {abs(a):.0f} deg {'open' if a>=0 else 'closed'}",(12,y),cv2.FONT_HERSHEY_SIMPLEX,0.62,(90,200,255),2,cv2.LINE_AA)
+        else: cv2.putText(bar,'Ball tracked (white). Contact not reached yet',(12,y),cv2.FONT_HERSHEY_SIMPLEX,0.6,(170,170,170),2,cv2.LINE_AA)
+    return np.vstack([r1,over,np.hstack(panels),bar]).tobytes()
+if __name__=='__main__':
+    t=time.time(); T,P,rep,info,pad=prep(); pad_big=None; zz=np.load('/tmp/game_scene.npz'); HITS=zz['hits']; EX=1 if len(HITS) else 0
+    for hfm,hp in HITS: print('CONTACT frame',hfm,NAMES[hp],'face pitch with ball rule',[round(float(v)) for v in pad[hp]['pitch'][hfm-3:hfm+4]],'| without',[round(float(v)) for v in pad[hp]['pitch_free'][hfm-3:hfm+4]])
+    print('players',P,info); print(json.dumps(rep))
+    for q in range(P):
+        if not pad[q]: print(NAMES[q],'no paddle'); continue
+        pt=pad[q]['pitch']; sp=pad[q]['speed']; d=np.abs(np.diff(pt)); fast=sp[1:]>np.percentile(sp,75); pk=int(np.argmax(sp))
+        print(NAMES[q],'face change/frame: median',round(float(np.median(d)),1),'| fastest quarter',round(float(np.median(d[fast])),1),'| 90th pct',round(float(np.percentile(d,90)),1),'| max',round(float(d.max())),'| fastest frame',pk,'pitch around it',[round(float(v)) for v in pt[max(0,pk-4):pk+5]])
+    sel=[int(T*0.2),int(T*0.5),int(T*0.8)] if not len(HITS) else ([max(0,int(HITS[0][0])-12),int(HITS[0][0]),min(T-1,int(HITS[0][0])+12)] if len(HITS)<3 else [int(h[0]) for h in HITS[:3]])
+    import gc as _gc; del pad_big; _gc.collect()
+    p=subprocess.Popen(['ffmpeg','-y','-loglevel','error','-f','rawvideo','-pix_fmt','bgr24','-s',f'720x{1170+BARH(P+EX)}','-framerate','30','-i','-','-c:v','libx264','-pix_fmt','yuv420p','-crf','19','-movflags','+faststart',OUT],stdin=subprocess.PIPE); frames={}
+    with Pool(2,initializer=init) as pool:
+        for q,bts in enumerate(pool.imap(draw,range(T),chunksize=4)):
+            p.stdin.write(bts)
+            if q in sel: frames[q]=bts
+    p.stdin.close(); p.wait(); print('render secs',round(time.time()-t,1))
+    cv2.imwrite(f'{D}/still.jpg',cv2.resize(np.hstack([np.frombuffer(frames[q],np.uint8).reshape(1170+BARH(P+EX),720,3) for q in sel]),None,fx=0.75,fy=0.75),[cv2.IMWRITE_JPEG_QUALITY,88]); print('stills',sel)

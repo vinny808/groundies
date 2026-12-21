@@ -125,3 +125,7 @@ three.js, the fonts, and the human mesh are bundled with the page.
 - Do not commit videos or tracking data of real people.
 - Thresholds and target ranges in `analysis.js` are coaching rules of thumb, not validated
   values. Changes to them should be checked against real clips.
+
+## GPU pipeline
+
+The rented-GPU route (3D bodies and paddles for up to four players, ball tracking, hits, bounces, shot table and ball speed) lives in [`pipeline/`](pipeline/README.md). It is separate from the phone-only page and not wired into it yet.
