@@ -40,11 +40,12 @@ three.js, the fonts, and the human mesh are bundled with the page.
 
 ## How it works
 
-1. `app.js` plays through the video and reads frames with `requestVideoFrameCallback` when the
-   browser provides it, falling back to seeking. Each frame goes to MediaPipe Pose, which returns
-   33 picture landmarks and 33 world landmarks (metres, hip-centred).
+1. `app.js` seeks through the video one frame at a time. Each frame goes to MediaPipe Pose,
+   which returns 33 picture landmarks and 33 world landmarks (metres, hip-centred). Seeking is
+   slower than reading frames during playback, but no frames are dropped and every device
+   analyses the same frames. Reading during playback gave 4 frames of 360 on a slow browser.
 2. Golf: a coarse first pass finds the swing, then a second pass re-reads only the swing in
-   fine steps. Pickleball: the clip is read at about 30 samples a second, up to 60 seconds.
+   fine steps. Pickleball: 20 seconds are read at 30 samples a second from a chosen start point.
 3. For pickleball, each sampled frame is searched for the paddle near each tracked hand.
    The search uses colour and local contrast, and it does not walk back up the forearm.
    The result is smoothed over time. The paddle is drawn on the hand chosen for the stroke.

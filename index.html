@@ -75,7 +75,7 @@ label.btn{display:block;text-align:center;background:var(--pine);color:var(--on-
     </fieldset>
   </div>
   <label class="check" id="slowRow"><input type="checkbox" id="slowmo"> This is a slow-motion video</label>
-  <p class="fine" id="startRow" hidden>The whole clip is analysed, up to 60 seconds, at about 30 frames a second.</p>
+  <label class="check" id="startRow" hidden>Start at <input type="number" id="startAt" min="0" step="1" value="0" inputmode="numeric"> seconds into the video (20 seconds are analysed)</label>
   <div><input type="file" id="file" accept="video/*"><label class="btn" for="file" id="fileLabel">Choose a video</label></div>
   <ul class="film">
     <li>Keep the phone still on a tripod or against a bag, with your whole body in view.</li>
