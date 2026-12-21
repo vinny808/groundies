@@ -1,5 +1,5 @@
 const assert = require('assert');
-const P = require('../paddle.js');
+const P = require('./paddle.js');
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const ang = (a, b) => Math.acos(Math.max(-1, Math.min(1, dot(a, b) / (Math.hypot(...a) * Math.hypot(...b) || 1)))) * 180 / Math.PI;

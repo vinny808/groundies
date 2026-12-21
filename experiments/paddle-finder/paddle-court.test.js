@@ -1,7 +1,7 @@
 const assert = require('assert');
-const P = require('../paddle.js');
-const C = require('../court.js');
-const S = require('../analysis.js');
+const P = require('./paddle.js');
+const C = require('./court.js');
+const S = require('../../analysis.js');
 
 function blank(w, h, v) { const g = new Uint8Array(w * h); g.fill(v); return g; }
 function paintPaddle(g, w, h, hx, hy, ang, len, wid, val) {
