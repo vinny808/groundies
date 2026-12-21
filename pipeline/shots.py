@@ -104,7 +104,7 @@ if __name__=='__main__':
     D,clip,ref=sys.argv[1],sys.argv[2],int(sys.argv[3]); out,Hm,corners,fr,ball,C=analyse(D,clip,ref)
     info=add_flight(D,out,Hm,ball,C,ref,float(sys.argv[4]) if len(sys.argv)>4 else None); print(json.dumps(info))
     for o in out: print(json.dumps(o))
-    json.dump(dict(camera=info,events=out),open(f'{D}/shots.json','w'),indent=1); vis=fr.copy()
+    from version import VERSION, UPDATED; json.dump(dict(version=VERSION,updated=UPDATED,camera=info,events=out),open(f'{D}/shots.json','w'),indent=1); vis=fr.copy()
     Hi=np.linalg.inv(Hm); g=lambda x,y:(lambda q:(int(q[0]/q[2]),int(q[1]/q[2])))(Hi@np.array([x,y,1.0]))
     for a,b in [((0,0),(22,0)),((0,10),(22,10)),((0,20),(22,20)),((7,0),(7,20)),((22,0),(22,20)),((0,0),(0,20))]: cv2.line(vis,g(*a),g(*b),(0,255,255),3,cv2.LINE_AA)
     for a,b in [((0,0),(-22,0)),((0,20),(-22,20)),((-7,0),(-7,20)),((-22,0),(-22,20)),((-7,10),(-22,10))]: cv2.line(vis,g(*a),g(*b),(255,200,0),2,cv2.LINE_AA)

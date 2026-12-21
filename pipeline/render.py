@@ -1,5 +1,5 @@
 import sys, os, json, time, subprocess, numpy as np, cv2
-sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import shotlib as SL, ball_track as BT
+sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import shotlib as SL, ball_track as BT; from version import VERSION, UPDATED
 from multiprocessing import Pool
 D=sys.argv[1] if len(sys.argv)>1 else '.'; CLIP=sys.argv[2] if len(sys.argv)>2 else f'{D}/clip.mp4'; OUT=sys.argv[3] if len(sys.argv)>3 else f'{D}/breakdown.mp4'; S={}; NAMES=['Blue','Orange','Green','Pink']
 def prep():
@@ -139,7 +139,9 @@ def draw(i):
         if past:
             hfm,hp=past[-1]; a=float(S[f'pitch{hp}'][hfm]); cv2.putText(bar,f"HIT {len(past)}/{len(S['hits'])} {NAMES[hp]}: {S['hlab'][len(past)-1]}, face {abs(a):.0f} deg {'open' if a>=0 else 'closed'}",(12,y),cv2.FONT_HERSHEY_SIMPLEX,0.62,(90,200,255),2,cv2.LINE_AA)
         else: cv2.putText(bar,'Ball tracked (white). Contact not reached yet',(12,y),cv2.FONT_HERSHEY_SIMPLEX,0.6,(170,170,170),2,cv2.LINE_AA)
-    return np.vstack([r1,over,np.hstack(panels),bar]).tobytes()
+    row3=np.hstack(panels); stamp=f"Groundies v{VERSION}  updated {UPDATED}"; (tw_,th_),_=cv2.getTextSize(stamp,cv2.FONT_HERSHEY_SIMPLEX,0.45,1)
+    cv2.putText(row3,stamp,(row3.shape[1]-tw_-10,row3.shape[0]-10),cv2.FONT_HERSHEY_SIMPLEX,0.45,(150,150,150),1,cv2.LINE_AA)
+    return np.vstack([r1,over,row3,bar]).tobytes()
 if __name__=='__main__':
     t=time.time(); T,P,rep,info,pad=prep(); pad_big=None; zz=np.load('/tmp/game_scene.npz'); HITS=zz['hits']; EX=1 if len(HITS) else 0
     for hfm,hp in HITS: print('CONTACT frame',hfm,NAMES[hp],'face pitch with ball rule',[round(float(v)) for v in pad[hp]['pitch'][hfm-3:hfm+4]],'| without',[round(float(v)) for v in pad[hp]['pitch_free'][hfm-3:hfm+4]])

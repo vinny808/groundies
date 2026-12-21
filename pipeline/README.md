@@ -1,5 +1,7 @@
 # Groundies GPU pipeline
 
+**Version 0.1.0** · Last updated 2026-12-21 (set in `version.py`, shown on the breakdown video and in `shots.json`)
+
 This folder is the rented-GPU route: it takes a short video of a pickleball point and produces 3D bodies,
 3D paddles, the ball's path, each hit and bounce, and a shot table with ball speed. It is separate from the
 phone-only page at the top of the repo and is not wired into that page yet.
