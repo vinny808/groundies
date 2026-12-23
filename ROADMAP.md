@@ -1,6 +1,6 @@
 # Groundies roadmap
 
-_Last updated December 23, 2026. Review and plan for making Groundies the best pickleball analyzer. Update the status of each item here as work lands._
+_Last updated December 23, 2026 (Claude's notes added). Review and plan for making Groundies the best pickleball analyzer. Update the status of each item here as work lands._
 
 Review of vinny808/groundies at main 2c41a7e (after PRs #7 to #10). Goal: make Groundies the best pickleball analyzer on the market.
 
@@ -41,6 +41,28 @@ Our edge: real 3D bodies and paddles, which no competitor shows.
 4. One shared access code unlocks jobs. Clips and results stay on the Volume, and job status can include a Python traceback.
 5. Player identity is based on box overlap, so two similar-looking players can swap. Face angle on wide shots is still unreliable.
 6. There are no pipeline tests and no labelled accuracy set. One smash was measured at 42 mph with no radar check.
+
+## Notes from Claude (December 23, 2026)
+
+Corrections and context for the review above. The review did not run the GPU pipeline, so these come from the runs that did.
+
+- **Bug 1 is the phone page's paddle, not the GPU pipeline's.** The paddle that sits 14 to 15 cm off the hand is `paddle.js` on the phone page, which guesses the paddle from the hand. The GPU pipeline places the grip at the finger joints of the body mesh and fits the paddle to the real paddle's outline (SAM 2), so it has a different failure: the face angle, below.
+- **"No competitor shows 3D" is too strong.** Kitra (playkitra.com/review) lists a 3D explorer. The narrower claim that holds up so far: a paddle face fitted to the real paddle's outline, read at the contact frame found from the ball.
+- **Competitor prices need rechecking.** App Store listings seen on December 22 showed PB Vision selling minute packs ($9.99 to $99.99) and a $399 Premium tier, and SwingVision at Plus $14.99 and Max $39.99 a month with no Pro tier. Check before quoting the table.
+- **Ball and court findings above are from synthetic clips.** On real footage: a yellow ball was tracked in 358 of 360 frames of a wide broadcast rally, and tennis-trained WASB and TrackNetV2 models agreed with it on every frame they fired (107 and 96 of 135). Those models are not colour-keyed, so they are the first thing to try for other ball colours. Untested on anything but yellow.
+- **Face angle.** Believable on a close-up (9 degrees open on a low flat return, against 58 without the ball-direction rule). Not reliable on wide shots, where the paddle is about 40 pixels long and the reading swings 20 degrees or more around contact.
+- **Everything measured so far is from a few slow-motion clips of professional doubles.** No normal-speed footage, no amateur footage, no other courts.
+- **The phone page stays as the free, instant body-mechanics tool and the home for golf.** It should stop showing a paddle face angle, since it cannot measure one. Accuracy work goes into the GPU pipeline.
+- **The live app reads its code from the Modal Volume, not from GitHub.** A change merged here does nothing to the running app until the `pipeline/` files are copied to `/data/code` on the `groundies-data` Volume. Worth automating.
+
+Suggested order, differing from the list below in two places: trustworthy face angle moves up to second because it is the owner's stated top priority, and a labelled test set is added as real work because without it nobody can tell whether a change helped.
+
+1. Hits-first on the upload page. **In progress**: see `pipeline/serve_app.py` (whole-video mode).
+2. Trustworthy face angle, hidden when it is not: re-analyse a tight full-resolution crop around the hitter at contact.
+3. A small labelled test set from the owner's own footage, including known paddle angles held still for the camera.
+4. Lock down the upload endpoint. **Started**: job status no longer carries a traceback; details stay in `error.txt` on the Volume.
+5. Any ball colour, then any court angle.
+6. Player identities through a rally.
 
 ## Roadmap: top 5 first
 
