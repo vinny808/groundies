@@ -2,7 +2,11 @@
 Finds the players, fits a 3D body to each in every frame, outlines each paddle, and writes <clip_dir>/out/shot.npz."""
 
 
-def run_core(clip_dir, max_players=4, progress=lambda msg: None):
+_M = {}   # models stay loaded between calls in the same container
+
+
+def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None):
+    """focus=(frame, x, y): keep the players nearest that picture point at that frame (the hitter first)."""
     import sys, os, time
     import numpy as np, cv2, torch
     out = {}
@@ -32,7 +36,10 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None):
     cfg.INPUT.MIN_SIZE_TEST = min(H, 1320)
     cfg.INPUT.MAX_SIZE_TEST = 2400
     cfg.TEST.DETECTIONS_PER_IMAGE = 300
-    det = DefaultPredictor(cfg)
+    dkey = ("det", cfg.INPUT.MIN_SIZE_TEST, cfg.INPUT.MAX_SIZE_TEST)
+    if dkey not in _M:
+        _M[dkey] = DefaultPredictor(cfg)
+    det = _M[dkey]
     t0 = time.time()
     people, rackets = [], []
     for fr in frames:
@@ -43,7 +50,6 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None):
         people.append([(bx[q], float(sc[q])) for q in range(len(cl)) if cl[q] == 0 and sc[q] > 0.6])
         rackets.append([(bx[q], float(sc[q]), mk[j]) for j, q in enumerate(keep)])
     out["detect_secs"] = round(time.time() - t0, 1)
-    del det
     torch.cuda.empty_cache()
 
     # 2. Link people across frames by box overlap.
@@ -85,6 +91,16 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None):
         tr["racket_frac"] = nr / len(tr["boxes"])
         cand.append((h * wd, tr))
     with_r = sorted([c for c in cand if c[1]["racket_frac"] >= 0.15], key=lambda c: -c[0])
+    if focus is not None:
+        ff, fx, fy = focus
+        pool = with_r or sorted(cand, key=lambda c: -c[0])
+
+        def gap(tr):
+            ks = sorted(tr["boxes"])
+            b = [np.interp(ff, ks, [tr["boxes"][k][c] for k in ks]) for c in range(4)]
+            return float(np.hypot(max(b[0] - fx, 0, fx - b[2]), max(b[1] - fy, 0, fy - b[3])))
+        with_r = sorted(pool, key=lambda c: gap(c[1]))
+        out["focus_gap_px"] = [round(gap(c[1])) for c in with_r[:max_players]]
     players = [c[1] for c in with_r[:max_players]]
     P = len(players)
     players.sort(key=lambda tr: np.median([b[0] for b in tr["boxes"].values()]))   # left to right
@@ -104,10 +120,12 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None):
     # 4. 3D body for every player in every frame (SAM 3D Body).
     os.chdir("/opt/sam-3d-body"); sys.path.insert(0, "/opt/sam-3d-body")
     from sam_3d_body import load_sam_3d_body, SAM3DBodyEstimator
-    model, mcfg = load_sam_3d_body("/models/sam-3d-body-dinov3/model.ckpt", device=torch.device("cuda"),
-                                   mhr_path="/models/sam-3d-body-dinov3/assets/mhr_model.pt")
-    est = SAM3DBodyEstimator(sam_3d_body_model=model, model_cfg=mcfg, human_detector=None,
-                             human_segmentor=None, fov_estimator=None)
+    if "est" not in _M:
+        model, mcfg = load_sam_3d_body("/models/sam-3d-body-dinov3/model.ckpt", device=torch.device("cuda"),
+                                       mhr_path="/models/sam-3d-body-dinov3/assets/mhr_model.pt")
+        _M["est"] = SAM3DBodyEstimator(sam_3d_body_model=model, model_cfg=mcfg, human_detector=None,
+                                       human_segmentor=None, fov_estimator=None)
+    est = _M["est"]
     keys = ["pred_vertices", "pred_cam_t", "pred_keypoints_3d", "pred_keypoints_2d", "focal_length"]
     acc = {k: [[] for _ in range(P)] for k in keys}
     t0 = time.time()
@@ -121,7 +139,6 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None):
     out["body_secs_per_player_frame"] = round((time.time() - t0) / (T * P), 3)
     faces = np.asarray(est.faces)
     K2 = np.stack([np.stack(acc["pred_keypoints_2d"][p]) for p in range(P)])
-    del est, model
     torch.cuda.empty_cache()
 
     progress('Outlining paddles')
@@ -144,7 +161,9 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None):
     for i, fr in enumerate(frames):
         cv2.imwrite(f"/tmp/v/{i:05d}.jpg", fr, [cv2.IMWRITE_JPEG_QUALITY, 96])
     from sam2.build_sam import build_sam2_video_predictor
-    pred = build_sam2_video_predictor("configs/sam2.1/sam2.1_hiera_l.yaml", "/opt/sam2w/sam2.1_hiera_large.pt", device="cuda")
+    if "sam2" not in _M:
+        _M["sam2"] = build_sam2_video_predictor("configs/sam2.1/sam2.1_hiera_l.yaml", "/opt/sam2w/sam2.1_hiera_large.pt", device="cuda")
+    pred = _M["sam2"]
     masks = np.zeros((P, T, H // 2, W // 2), np.bool_)
     t0 = time.time()
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):

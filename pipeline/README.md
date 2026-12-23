@@ -1,6 +1,6 @@
 # Groundies GPU pipeline
 
-**Version 0.2.0** · Last updated 2026-12-21 (set in `version.py`, shown on the breakdown video and in `shots.json`)
+**Version 0.3.0** · Last updated 2026-12-22 (set in `version.py`, shown on the breakdown video and in `shots.json`)
 
 This folder is the rented-GPU route: it takes a short video of a pickleball point and produces 3D bodies,
 3D paddles, the ball's path, each hit and bounce, and a shot table with ball speed. It is separate from the
@@ -13,11 +13,30 @@ No videos, tracking data or model weights are kept in this repo.
 | Step | File | Runs on |
 |---|---|---|
 | Find players, fit a 3D body to each, outline each paddle | `gpu_core.py` (called by `modal_app.py` and `serve_app.py`) | Modal, one GPU (A10G, L4 or L40S) |
+| Whole-video planning, speed and reel | `hits_first.py` | Any CPU |
 | Web page, upload, job status and results | `serve_app.py`, `page.html` | Modal, CPU plus the GPU function |
 | Track the ball, find hits and bounces | `ball_track.py` | Any CPU |
 | Fit a 3D paddle to each outline | `shotlib.py` | Any CPU |
 | Court lines, camera, shot table, ball speed | `shots.py`, `speed.py`, `fitball.py` | Any CPU |
 | Draw the breakdown video | `render.py` | Any CPU |
+
+## Hits first (whole videos, cheaply)
+
+`hits_first.py` avoids running the expensive 3D on every frame.
+
+1. `plan`: track the ball over the whole video on a CPU (about 90 seconds for a 33-second, 2346-pixel-wide clip on
+   two cores), keep the sharp changes in its path that could be a paddle, and cut a short clip around each one
+   (22 frames before, up to 60 after).
+2. `modal_app.py: run_windows`: run the GPU step on those clips only, by default for the hitter alone
+   (the player nearest the ball at the hit). Models stay loaded between clips.
+3. `shots.py` on each clip, then `flights`: ball speed and landing from the whole-video ball path, since a
+   hit's own clip is too short to see where its ball ends up. Fits that do not match the ball's path are left out.
+4. `render.py` on each clip, then `merge`: one shot table for the whole video and one reel of the hits.
+
+On the 33-second test recording: 6 candidate moments, 479 of 987 frames sent to the GPU, 595 GPU-seconds against
+1,913 for every frame with all players. Four of the six were confirmed as hits; one was a false alarm (no player
+within 1,388 pixels of the ball) and one is probably a real hit that the clip-level check did not confirm.
+The self-serve page does not use this path yet.
 
 ## Self-serve web page
 
