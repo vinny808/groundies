@@ -1,0 +1,197 @@
+"""Hits first: find every hit from the ball alone (CPU, cheap), then spend GPU time only around those moments.
+
+  plan   track the ball over the whole video, pick out likely hits, and cut a short clip around each one
+  merge  after the GPU step and shots.py / render.py have run on each clip: one shot table and one reel
+
+Usage:  python hits_first.py plan  <video> <job folder> [players per hit: 1 = hitter only (default), up to 4]
+        python hits_first.py flights <job folder> <video>     (after shots.py has run on each clip)
+        python hits_first.py merge <job folder>               (after render.py has run on each clip)
+"""
+import sys, os, json, subprocess
+import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ball_track as BT
+
+BEFORE = 22        # frames kept before a hit: the wind-up
+AFTER_MAX = 60     # frames kept after it: follow-through and the start of the ball's flight
+
+
+def likely_hits(events, s):
+    """Sharp changes in the ball's path that could be a paddle. Bounces are kept for the table but need no GPU."""
+    out = []
+    for e in events:
+        if e["kind"] == "bounce":
+            continue
+        a = float(np.hypot(*e["v_before"])); b = float(np.hypot(*e["v_after"]))
+        if min(a, b) < 1.2 * s:          # the ball does not start from rest or stop dead: that is a tracking slip
+            continue
+        if max(a, b) > 150 * s:          # a jump across the picture is two different things joined up
+            continue
+        if max(a, b) < 4 * s:
+            continue
+        out.append(e)
+    return out
+
+
+def plan(video, job, players=1):
+    os.makedirs(job, exist_ok=True)
+    import cv2
+    cap = cv2.VideoCapture(video); T = int(cap.get(7)); W = int(cap.get(3)); H = int(cap.get(4)); cap.release()
+    s = W / 1280.0
+    np.savez("/tmp/_empty.npz", boxes=np.zeros((0, T, 4), np.float32))
+    _, ball, keep, C, pan = BT.run(video, "/tmp/_empty.npz")
+    T = len(C)
+    events, _ = BT.events(ball, C, np.zeros((0, T, 4, 4), bool), s)
+    hits = likely_hits(events, s)
+    frames_all = sorted(e["frame"] for e in events)
+    wins = []
+    for e in hits:
+        f = e["frame"]
+        nxt = [g for g in frames_all if g > f + 8]
+        f1 = min(T - 1, f + AFTER_MAX, (nxt[0] + 3) if nxt else T - 1)
+        f1 = max(f1, min(T - 1, f + 20))
+        f0 = max(0, f - BEFORE)
+        if wins and f0 <= wins[-1]["f1"] + 5:                       # too close to the previous one: one clip covers both
+            wins[-1]["f1"] = max(wins[-1]["f1"], f1); wins[-1]["hits"].append(f)
+        else:
+            wins.append(dict(f0=f0, f1=f1, hits=[f]))
+    for k, w in enumerate(wins):
+        f = w["hits"][0]
+        w["focus"] = [int(f - w["f0"]), float(ball[f, 0]), float(ball[f, 1])] if np.isfinite(ball[f, 0]) else None
+        d = f"{job}/w{k:02d}"; os.makedirs(d, exist_ok=True); w["dir"] = f"w{k:02d}"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-vf", f"select='between(n\\,{w['f0']}\\,{w['f1']})',setpts=N/30/TB",
+                        "-r", "30", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", f"{d}/clip.mp4"], check=True)
+    np.savez(f"{job}/ball.npz", ball=ball, C=np.array(C))
+    p = dict(video_frames=T, size=[W, H], players=players, ball_frames=int(np.isfinite(ball[:, 0]).sum()),
+             bounces=[e["frame"] for e in events if e["kind"] == "bounce"], windows=wins,
+             gpu_frames=int(sum(w["f1"] - w["f0"] + 1 for w in wins)))
+    json.dump(p, open(f"{job}/plan.json", "w"), indent=1)
+    return p
+
+
+def flights(job, video):
+    """Ball speed and landing for every confirmed hit, from the whole-video ball path (a hit's clip is too short to see
+    where its ball ends up). Updates each clip's shots.json so the breakdown video can show the speed."""
+    import cv2
+    import shots as SH, speed as SP, fitball as FB
+    p = json.load(open(f"{job}/plan.json")); z = np.load(f"{job}/ball.npz"); ball = z["ball"]; C = z["C"]; T = len(C); W, H = p["size"]
+    Hm, corners, fr, ref = SH.find_court(video, T, "auto")
+    info = dict(court_found=Hm is not None)
+    if Hm is None:
+        json.dump(info, open(f"{job}/camera.json", "w")); return info
+    toref = lambda q, f: (C[ref] @ np.linalg.inv(C[f]) @ np.array([q[0], q[1], 1.0]))[:2]
+    G, _, _ = SP.camera_from_court(Hm, W, H)
+    wins = []; obs = []
+    for w in p["windows"]:
+        d = f"{job}/{w['dir']}"
+        if not (os.path.exists(f"{d}/shot.npz") and os.path.exists(f"{d}/shots.json")):
+            continue
+        Z = np.load(f"{d}/shot.npz"); K2 = Z["pred_keypoints_2d"]; K3 = Z["pred_keypoints_3d"]; sj = json.load(open(f"{d}/shots.json"))
+        wins.append((w, d, K2, K3, sj))
+        for pl in range(K2.shape[0]):
+            L = np.linalg.norm(K3[pl, :, 0] - (K3[pl, :, 13] + K3[pl, :, 14]) / 2, axis=1)
+            for i in range(0, K2.shape[1], 4):
+                if not np.isfinite(L[i]) or L[i] < 0.93 * np.nanmax(L):
+                    continue
+                f = w["f0"] + i; ank = toref((K2[pl, i, 13] + K2[pl, i, 14]) / 2, f); g = SH.to_court(Hm, ank)
+                if -2 <= g[0] <= 32 and -4 <= g[1] <= 24:
+                    obs.append((g * SP.FT, float(np.linalg.norm(toref(K2[pl, i, 0], f) - ank)), float(L[i])))
+    if len(obs) < 5:
+        info["flight_error"] = "too few upright players on the fitted half of the court to set the camera zoom"
+        json.dump(info, open(f"{job}/camera.json", "w")); return info
+    best = None
+    for fpx in np.arange(1500, 12001, 100):
+        K, R, t = SP.build(G, fpx, W, H)
+        e = [np.linalg.norm(SP.proj(K, R, t, np.array([[g[0], g[1], l]]))[0] - SP.proj(K, R, t, np.array([[g[0], g[1], 0.0]]))[0]) - h for g, h, l in obs]
+        s_ = float(np.sqrt(np.mean(np.square(e))))
+        if best is None or s_ < best[0]:
+            best = (s_, float(fpx))
+    K, R, t = SP.build(G, best[1], W, H)
+    info.update(focal_px=best[1], height_fit_px=round(best[0], 1), upright_samples=len(obs), camera_m=[round(float(v), 1) for v in (-R.T @ t)])
+    hits = []
+    for w, d, K2, K3, sj in wins:
+        for e in sj.get("events", []):
+            if e["event"] == "hit":
+                hits.append((w["f0"] + e["frame"], e, w, K2))
+    marks = sorted([h[0] for h in hits] + list(p["bounces"]))
+    segs = []
+    for gf, e, w, K2 in hits:
+        nxt = [m for m in marks if m > gf + 4]; f1 = nxt[0] if nxt else T - 1; to_bounce = bool(nxt) and nxt[0] in p["bounces"]
+        fr_ = [f for f in range(gf + 2, f1 + (1 if to_bounce else -1)) if np.isfinite(ball[f, 0])]
+        if len(fr_) < 12:
+            segs.append(None); continue
+        gb = SH.to_court(Hm, toref(ball[f1], f1)) * SP.FT if to_bounce else None
+        segs.append((gf, e, w, K2, fr_, np.array([toref(ball[f], f) for f in fr_]), gb))
+    dts = [FB.fit_segment(K, R, t, sg[5], sg[4], ground_end=sg[6])["dt"] for sg in segs if sg and sg[6] is not None]
+    dt = float(np.median(dts)) if dts else None
+    info["real_frames_per_second"] = round(1 / dt) if dt else None
+    for sg in segs:
+        if sg is None or dt is None:
+            continue
+        gf, e, w, K2, fr_, ob, gb = sg; i = gf - w["f0"]; pl = 0
+        foot_px = toref((K2[pl, i, 13] + K2[pl, i, 14]) / 2, gf); foot = SH.to_court(Hm, foot_px) * SP.FT
+        zc = 2.4 if e.get("contact_height") == "above head" else (1.1 if e.get("contact_height") == "above waist" else 0.5)
+        Fz = FB.fit_segment(K, R, t, ob, fr_, dt=dt, ground_end=gb, p0_prior=(np.array([foot[0], foot[1], zc]), np.array([1.5, 1.5, 0.5]) if gb is not None else np.array([0.8, 0.8, 0.3])))
+        Pf = SP.fly(Fz["p0"], Fz["v0"], 4000, dt); g = int(np.argmax(Pf[:, 2] < 0.04)) if (Pf[:, 2] < 0.04).any() else len(Pf) - 1
+        mph = Fz["speed0"] * 2.23694; land = Pf[g, :2] / SP.FT; apex = float(Pf[:g + 1, 2].max()); ang = float(np.degrees(np.arcsin(np.clip(Fz["v0"][2] / Fz["speed0"], -1, 1))))
+        e.update(speed_mph=round(mph), launch_deg=round(ang), peak_height_m=round(apex, 1), lands_from_net_ft=round(float(abs(gb[0] / SP.FT if gb is not None else land[0])), 1),
+                 flight_fit_px=round(Fz["rms_px"], 1), speed_confidence="good" if gb is not None else "lower (flight not seen to its end)",
+                 hitter_from_net_ft=round(float(abs(foot[0] / SP.FT)), 1), hitter_side="left" if foot[0] < 0 else "right")
+        if Fz["rms_px"] > 4 or apex < 0.3:          # the fitted flight does not match the ball's path, or starts underground
+            for k_ in ("speed_mph", "launch_deg", "peak_height_m", "lands_from_net_ft"):
+                e.pop(k_, None)
+            e["speed_confidence"] = "not reliable, left out"
+            continue
+        e["shot_from_picture"] = e.get("shot")
+        if e.get("contact_height") == "above head": e["shot"] = "overhead smash" if ang < 0 else "overhead"
+        elif apex > 3.5: e["shot"] = "lob"
+        elif abs(land[0]) < 7 and mph < 28: e["shot"] = "drop or dink"
+        else: e["shot"] = "drive"
+    for w, d, K2, K3, sj in wins:
+        json.dump(sj, open(f"{d}/shots.json", "w"), indent=1)
+    json.dump(info, open(f"{job}/camera.json", "w"))
+    return info
+
+
+def merge(job):
+    p = json.load(open(f"{job}/plan.json")); rows = []; parts = []
+    for w in p["windows"]:
+        d = f"{job}/{w['dir']}"
+        if os.path.exists(f"{d}/shots.json"):
+            for e in json.load(open(f"{d}/shots.json")).get("events", []):
+                if e["event"] != "hit":
+                    continue
+                e = dict(e); e["clip"] = w["dir"]; e["frame"] = int(e["frame"] + w["f0"]); e["t"] = round(e["frame"] / 30, 2); rows.append(e)
+        if os.path.exists(f"{d}/breakdown.mp4"):
+            parts.append(f"{d}/breakdown.mp4")
+    for b in p["bounces"]:
+        rows.append(dict(frame=int(b), t=round(b / 30, 2), event="bounce"))
+    rows.sort(key=lambda e: e["frame"])
+    from version import VERSION, UPDATED
+    json.dump(dict(version=VERSION, updated=UPDATED, video_frames=p["video_frames"], gpu_frames=p["gpu_frames"], events=rows),
+              open(f"{job}/shots.json", "w"), indent=1)
+    if parts:
+        sizes = []
+        import cv2
+        for q in parts:
+            c = cv2.VideoCapture(q); sizes.append((int(c.get(3)), int(c.get(4)))); c.release()
+        Wm = max(a for a, _ in sizes); Hm = max(b for _, b in sizes)
+        ins = sum([["-i", q] for q in parts], [])
+        flt = "".join(f"[{i}:v]pad={Wm}:{Hm}:0:0:color=0x10141a,setsar=1[v{i}];" for i in range(len(parts)))
+        flt += "".join(f"[v{i}]" for i in range(len(parts))) + f"concat=n={len(parts)}:v=1[o]"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error"] + ins + ["-filter_complex", flt, "-map", "[o]", "-c:v", "libx264", "-preset", "veryfast",
+                        "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", f"{job}/reel.mp4"], check=True)
+    return rows
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "flights":
+        print(json.dumps(flights(sys.argv[2], sys.argv[3])))
+    elif sys.argv[1] == "plan":
+        p = plan(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 1)
+        print(json.dumps({k: p[k] for k in ("video_frames", "ball_frames", "gpu_frames", "bounces")}))
+        for w in p["windows"]:
+            print(w)
+    else:
+        for r in merge(sys.argv[2]):
+            print(json.dumps(r))

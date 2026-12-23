@@ -1,15 +1,14 @@
-"""Groundies GPU step, run on Modal.
+"""Groundies GPU step as batch functions on Modal.
 
-One function, run_shot: for a short clip it finds the players, fits a 3D body to each of them in
-every frame, and outlines each player's paddle in every frame. The result is saved as shot.npz on a
-Modal Volume, and the CPU scripts in this folder (ball_track.py, shots.py, render.py) take it from there.
+  run_shot      one clip, up to four players, every frame            (<folder>/clip.mp4 -> <folder>/out/shot.npz)
+  run_windows   a hits-first job: the short clips that hits_first.py cut around each hit, one after another
+                in a single container so the models load once        (<job>/wNN/clip.mp4 -> <job>/wNN/shot.npz)
+
+Both read the pipeline code from /data/code on the "groundies-data" Volume (gpu_core.py does the work).
+SAM 3D Body weights (facebook/sam-3d-body-dinov3, gated on Hugging Face, see its licence) are expected on the
+"groundies-models" Volume under /models/sam-3d-body-dinov3/.
 
 Deploy:   modal deploy pipeline/modal_app.py
-Call:     modal.Function.from_name("groundies-pipeline", "run_shot").spawn("/data/<clip folder>", 4)
-
-The clip is expected at <clip folder>/clip.mp4 on the "groundies-data" Volume.
-Model weights for SAM 3D Body (facebook/sam-3d-body-dinov3, gated on Hugging Face, see its licence)
-are expected on the "groundies-models" Volume under /models/sam-3d-body-dinov3/.
 """
 import modal
 
@@ -21,185 +20,49 @@ app = modal.App("groundies-pipeline")
 image = modal.Image.from_id("im-GHBOduN3PKspoJMSJJFHxN")
 models = modal.Volume.from_name("groundies-models")
 data = modal.Volume.from_name("groundies-data")
+CODE_DIR = "/data/code"
 
 
 @app.function(image=image, gpu=["A10G", "L4", "L40S"], volumes={"/models": models, "/data": data},
               timeout=2400, restrict_modal_access=True)
 def run_shot(clip_dir: str = "/data/clip", max_players: int = 4):
-    import sys, os, time, traceback
-    import numpy as np, cv2, torch
+    import sys, traceback
     out = {}
-    t_all = time.time()
     try:
         data.reload()
-        cap = cv2.VideoCapture(f"{clip_dir}/clip.mp4")
-        frames = []
-        while True:
-            ok, fr = cap.read()
-            if not ok:
-                break
-            frames.append(fr)
-        T = len(frames)
-        H, W = frames[0].shape[:2]
-        out["frames"] = T
-        sc_px = W / 1280.0
-
-        # 1. People and rackets in every frame (COCO Mask R-CNN: class 0 person, class 38 tennis racket).
-        from detectron2 import model_zoo
-        from detectron2.config import get_cfg
-        from detectron2.engine import DefaultPredictor
-        cfg = get_cfg()
-        name = "COCO-InstanceSegmentation/mask_rcnn_X_101_32x8d_FPN_3x.yaml"
-        cfg.merge_from_file(model_zoo.get_config_file(name))
-        cfg.MODEL.WEIGHTS = model_zoo.get_checkpoint_url(name)
-        cfg.MODEL.ROI_HEADS.SCORE_THRESH_TEST = 0.3
-        cfg.INPUT.MIN_SIZE_TEST = min(H, 1320)
-        cfg.INPUT.MAX_SIZE_TEST = 2400
-        cfg.TEST.DETECTIONS_PER_IMAGE = 300
-        det = DefaultPredictor(cfg)
-        t0 = time.time()
-        people, rackets = [], []
-        for fr in frames:
-            inst = det(fr)["instances"].to("cpu")
-            cl = inst.pred_classes.numpy(); sc = inst.scores.numpy(); bx = inst.pred_boxes.tensor.numpy()
-            keep = [q for q in range(len(cl)) if cl[q] == 38 and sc[q] > 0.5]
-            mk = inst.pred_masks[keep].numpy() if keep else []
-            people.append([(bx[q], float(sc[q])) for q in range(len(cl)) if cl[q] == 0 and sc[q] > 0.6])
-            rackets.append([(bx[q], float(sc[q]), mk[j]) for j, q in enumerate(keep)])
-        out["detect_secs"] = round(time.time() - t0, 1)
-        del det
-        torch.cuda.empty_cache()
-
-        # 2. Link people across frames by box overlap.
-        def iou(a, b):
-            x0, y0, x1, y1 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
-            inter = max(0, x1 - x0) * max(0, y1 - y0)
-            return inter / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter + 1e-9)
-        tracks = []
-        for i, dets in enumerate(people):
-            used = set()
-            for tr in tracks:
-                if i - tr["last"] > 8:
-                    continue
-                best = max(((iou(tr["box"], b), q) for q, (b, s) in enumerate(dets) if q not in used), default=(0, -1))
-                if best[0] > 0.3:
-                    tr["boxes"][i] = dets[best[1]][0]; tr["box"] = dets[best[1]][0]; tr["last"] = i; used.add(best[1])
-            for q, (b, s) in enumerate(dets):
-                if q not in used:
-                    tracks.append({"boxes": {i: b}, "box": b, "last": i})
-
-        # 3. Players = upright people, in view for most of the clip, who are holding a paddle.
-        #    (Known gap: a player who is in view for under 60% of the clip is dropped.)
-        cand = []
-        why = {"short": 0, "cut_off_bottom": 0, "cut_off_top": 0, "small": 0, "not_upright": 0}
-        for tr in tracks:
-            if len(tr["boxes"]) < 0.6 * T: why["short"] += 1; continue
-            B = np.array(list(tr["boxes"].values()))
-            h = np.median(B[:, 3] - B[:, 1]); wd = np.median(B[:, 2] - B[:, 0])
-            if np.median(B[:, 3]) > H - 6: why["cut_off_bottom"] += 1; continue
-            if np.median(B[:, 1]) < 6: why["cut_off_top"] += 1; continue
-            if h < 0.07 * H: why["small"] += 1; continue
-            if h / max(wd, 1) < 1.1: why["not_upright"] += 1; continue
-            nr = 0
-            for i, b in tr["boxes"].items():
-                mx = 0.3 * (b[2] - b[0]) + 10; my = 0.1 * (b[3] - b[1])
-                if any(b[0] - mx < (r[0][0] + r[0][2]) / 2 < b[2] + mx and b[1] - my < (r[0][1] + r[0][3]) / 2 < b[3] + my
-                       for r in rackets[i]):
-                    nr += 1
-            tr["racket_frac"] = nr / len(tr["boxes"])
-            cand.append((h * wd, tr))
-        with_r = sorted([c for c in cand if c[1]["racket_frac"] >= 0.15], key=lambda c: -c[0])
-        players = [c[1] for c in with_r[:max_players]]
-        P = len(players)
-        players.sort(key=lambda tr: np.median([b[0] for b in tr["boxes"].values()]))   # left to right
-        out["people_tracks"] = len(tracks); out["upright_people"] = len(cand); out["players"] = P; out["rejected"] = why
-        if P == 0:
-            raise RuntimeError("no players found")
-        boxes = np.zeros((P, T, 4), np.float32)
-        for p, tr in enumerate(players):
-            ks = sorted(tr["boxes"])
-            for c in range(4):
-                boxes[p, :, c] = np.interp(np.arange(T), ks, [tr["boxes"][k][c] for k in ks])
-            boxes[p] = boxes[p] + np.array([-12, -10, 12, 10]) * sc_px
-        out["player_frames_seen"] = [len(tr["boxes"]) for tr in players]
-        out["player_height_px"] = [int(np.median(boxes[p, :, 3] - boxes[p, :, 1])) for p in range(P)]
-
-        # 4. 3D body for every player in every frame (SAM 3D Body).
-        os.chdir("/opt/sam-3d-body"); sys.path.insert(0, "/opt/sam-3d-body")
-        from sam_3d_body import load_sam_3d_body, SAM3DBodyEstimator
-        model, mcfg = load_sam_3d_body("/models/sam-3d-body-dinov3/model.ckpt", device=torch.device("cuda"),
-                                       mhr_path="/models/sam-3d-body-dinov3/assets/mhr_model.pt")
-        est = SAM3DBodyEstimator(sam_3d_body_model=model, model_cfg=mcfg, human_detector=None,
-                                 human_segmentor=None, fov_estimator=None)
-        keys = ["pred_vertices", "pred_cam_t", "pred_keypoints_3d", "pred_keypoints_2d", "focal_length"]
-        acc = {k: [[] for _ in range(P)] for k in keys}
-        t0 = time.time()
-        for i, fr in enumerate(frames):
-            res = est.process_one_image(cv2.cvtColor(fr, cv2.COLOR_BGR2RGB), bboxes=boxes[:, i])
-            for p in range(P):
-                r = res[p] if p < len(res) else None
-                for k in keys:
-                    acc[k][p].append(np.asarray(r[k], np.float32) if r is not None else acc[k][p][-1])
-        out["body_secs"] = round(time.time() - t0, 1)
-        out["body_secs_per_player_frame"] = round((time.time() - t0) / (T * P), 3)
-        faces = np.asarray(est.faces)
-        K2 = np.stack([np.stack(acc["pred_keypoints_2d"][p]) for p in range(P)])
-        del est, model
-        torch.cuda.empty_cache()
-
-        # 5. Paddle outlines: confident racket detections next to exactly one player's wrist become seeds,
-        #    and SAM 2 carries each outline through the whole clip. Wrist keypoints: 41 right, 62 left.
-        seeds = [dict() for _ in range(P)]
-        for i, rs in enumerate(rackets):
-            for b, s, m in rs:
-                ys, xs = np.where(m)
-                if len(xs) < 100 * sc_px or s < 0.75:
-                    continue
-                d = [min(np.hypot(xs - K2[p, i, w, 0], ys - K2[p, i, w, 1]).min() for w in (41, 62)) for p in range(P)]
-                p = int(np.argmin(d)); d2 = sorted(d)
-                if d[p] < 30 * sc_px and (len(d2) < 2 or d2[1] > 1.5 * d2[0] + 5) and (i not in seeds[p] or s > seeds[p][i][0]):
-                    seeds[p][i] = (s, m)
-        out["paddle_seed_frames"] = [len(s) for s in seeds]
-        os.makedirs("/tmp/v", exist_ok=True)
-        for fn_ in os.listdir("/tmp/v"):
-            os.remove(f"/tmp/v/{fn_}")
-        for i, fr in enumerate(frames):
-            cv2.imwrite(f"/tmp/v/{i:05d}.jpg", fr, [cv2.IMWRITE_JPEG_QUALITY, 96])
-        from sam2.build_sam import build_sam2_video_predictor
-        pred = build_sam2_video_predictor("configs/sam2.1/sam2.1_hiera_l.yaml", "/opt/sam2w/sam2.1_hiera_large.pt", device="cuda")
-        masks = np.zeros((P, T, H // 2, W // 2), np.bool_)
-        t0 = time.time()
-        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
-            st = pred.init_state(video_path="/tmp/v", offload_video_to_cpu=True)
-            first = None
-            for p in range(P):
-                for k in sorted(seeds[p])[:: max(1, len(seeds[p]) // 10)]:
-                    pred.add_new_mask(st, frame_idx=int(k), obj_id=p + 1, mask=torch.from_numpy(seeds[p][k][1]))
-                    first = k if first is None else min(first, k)
-            if first is not None:
-                done = np.zeros((P, T), bool)
-                for rev in (False, True):
-                    for fi, ids, logits in pred.propagate_in_video(st, start_frame_idx=int(first), reverse=rev):
-                        for j, oid in enumerate(ids):
-                            p = int(oid) - 1
-                            if done[p, fi]:
-                                continue
-                            m = (logits[j, 0] > 0).float().cpu().numpy().astype(np.uint8)
-                            masks[p, fi] = cv2.resize(m, (W // 2, H // 2), interpolation=cv2.INTER_AREA) > 0
-                            done[p, fi] = True
-        out["paddle_track_secs"] = round(time.time() - t0, 1)
-        out["paddle_frames"] = [int((masks[p].reshape(T, -1).sum(1) > 20).sum()) for p in range(P)]
-
-        # 6. Save. Paddle outlines are at half resolution, bit-packed.
-        os.makedirs(f"{clip_dir}/out", exist_ok=True)
-        np.savez_compressed(
-            f"{clip_dir}/out/shot.npz", faces=faces, boxes=boxes, masks=np.packbits(masks, axis=-1),
-            mshape=np.array(masks.shape), WH=np.array([W, H]),
-            **{k: np.stack([np.stack(acc[k][p]) for p in range(P)]).astype(np.float16 if k == "pred_vertices" else np.float32)
-               for k in keys})
-        out["npz_mb"] = round(os.path.getsize(f"{clip_dir}/out/shot.npz") / 1e6, 1)
-        out["total_secs"] = round(time.time() - t_all, 1)
+        sys.path.insert(0, CODE_DIR)
+        import gpu_core
+        out = gpu_core.run_core(clip_dir, max_players)
         data.commit()
     except Exception:
         out["error"] = traceback.format_exc()[-2500:]
     return out
+
+
+@app.function(image=image, gpu=["A10G", "L4", "L40S"], volumes={"/models": models, "/data": data},
+              timeout=3000, restrict_modal_access=True)
+def run_windows(job_dir: str):
+    import sys, os, json, time, traceback
+    res = {"windows": []}
+    t0 = time.time()
+    try:
+        data.reload()
+        sys.path.insert(0, CODE_DIR)
+        import gpu_core
+        plan = json.load(open(f"{job_dir}/plan.json"))
+        for w in plan["windows"]:
+            d = f"{job_dir}/{w['dir']}"
+            t1 = time.time()
+            try:
+                r = gpu_core.run_core(d, int(plan.get("players", 1)), focus=tuple(w["focus"]) if w.get("focus") else None)
+                os.replace(f"{d}/out/shot.npz", f"{d}/shot.npz")
+                r = {k: r.get(k) for k in ("frames", "players", "focus_gap_px", "paddle_frames", "body_secs", "detect_secs", "paddle_track_secs")}
+            except Exception as e:
+                r = {"error": str(e)[:300]}
+            r["dir"] = w["dir"]; r["secs"] = round(time.time() - t1, 1)
+            res["windows"].append(r)
+            data.commit()
+        res["total_secs"] = round(time.time() - t0, 1)
+    except Exception:
+        res["error"] = traceback.format_exc()[-2500:]
+    return res
