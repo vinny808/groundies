@@ -171,7 +171,8 @@ def _prepare_clip(d, prm):
 
 
 @app.function(image=web_image, volumes={"/data": data}, secrets=[access, stage], timeout=1800, cpu=4, memory=8192,
-              max_containers=2, restrict_modal_access=True)
+              max_containers=2, scaledown_window=900, restrict_modal_access=True)      # stays up 15 minutes after the last
+#                                                  request, so a CPU stage finishes even if the phone goes to sleep
 @modal.concurrent(max_inputs=20)
 @modal.asgi_app()
 def web():
@@ -229,7 +230,8 @@ def web():
             raise HTTPException(400, "Empty upload")
         json.dump(dict(start=start, seconds=seconds, slowmo=int(bool(slowmo)), mode=mode, input=f"input{ext}", name=name[:120]),
                   open(f"{d}/params.json", "w"))
-        _write_status(job, state="uploaded", step="Uploaded", mode=mode, pct=3, created=time.time(), mb=round(n / 1e6, 1))
+        _write_status(job, state="uploaded", step="Uploaded", mode=mode, pct=3, created=time.time(), mb=round(n / 1e6, 1),
+                      name=name[:80], seconds=seconds)
         return {"job": job, "mb": round(n / 1e6, 1), "mode": mode}
 
     def need(job, code):
@@ -306,7 +308,7 @@ def web():
                     wd = f"{d}/{w['dir']}"
                     if not os.path.exists(f"{wd}/breakdown.mp4"):
                         _write_status(job, step=f"Drawing hit {k + 1} of {len(hit_wins)}", pct=86 + int(11 * k / max(1, len(hit_wins))))
-                        subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"], capture_output=True, text=True, env=env, cwd="/tmp")
+                        subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]), capture_output=True, text=True, env=env, cwd="/tmp")
                     if time.time() - t0 > 900:
                         _write_status(job, state="gpu_done", step="Drawing hits")
                         return {"state": "gpu_done"}
@@ -322,6 +324,37 @@ def web():
             return {"state": "done"}
         except Exception as e:
             return _fail(job, e)
+
+    @api.get("/api/jobs")
+    def jobs(x_access_code: str = Header(None)):
+        """The library: every analysis kept on the Volume, newest first."""
+        if not _check(x_access_code):
+            raise HTTPException(401, "Wrong access code")
+        _reload()
+        out = []
+        for j in os.listdir(JOBS) if os.path.isdir(JOBS) else []:
+            if not _job_ok(j):
+                continue
+            st = _read_status(j)
+            if not st:
+                continue
+            sm = st.get("summary") or {}
+            out.append(dict(job=j, state=st.get("state"), mode=st.get("mode") or "clip", created=st.get("created"), name=st.get("name"),
+                            seconds=st.get("seconds") or round((sm.get("frames") or 0) / 30), hits=sm.get("hits"), players=sm.get("players"),
+                            has_video=st.get("state") == "done" and not sm.get("no_video"), quiet=round(time.time() - st.get("updated", 0))))
+        out.sort(key=lambda r: -(r["created"] or 0))
+        return JSONResponse(out[:60], headers={"Cache-Control": "no-store"})
+
+    @api.post("/api/delete/{job}")
+    def delete(job: str, x_access_code: str = Header(None)):
+        """Remove one analysis and everything stored for it."""
+        need(job, x_access_code)
+        if job in _ACTIVE:
+            raise HTTPException(409, "Still working on that one")
+        import shutil
+        shutil.rmtree(f"{JOBS}/{job}", ignore_errors=True)
+        data.commit()
+        return {"ok": True}
 
     @api.get("/api/status/{job}")
     def status(job: str, x_access_code: str = Header(None)):
@@ -411,7 +444,7 @@ def analyze():
         a = [sys.executable, f"{CODE_DIR}/shots.py", d, f"{d}/clip.mp4", "auto"] + ([] if prm["slowmo"] else ["30"])
         r1 = subprocess.run(a, capture_output=True, text=True, env=env, cwd="/tmp")
         _write_status(job, step="Drawing the breakdown video", pct=90)
-        r2 = subprocess.run([sys.executable, f"{CODE_DIR}/render.py", d, f"{d}/clip.mp4", f"{d}/breakdown.mp4"],
+        r2 = subprocess.run([sys.executable, f"{CODE_DIR}/render.py", d, f"{d}/clip.mp4", f"{d}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]),
                             capture_output=True, text=True, env=env, cwd="/tmp")
         if not os.path.exists(f"{d}/breakdown.mp4"):
             open(f"{d}/error.txt", "a").write((r2.stderr or "")[-3000:] + "\n")
