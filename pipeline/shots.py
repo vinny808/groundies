@@ -54,11 +54,20 @@ def analyse(D,clip,ref):
                 if len(xs)<5: continue
                 d=float(np.hypot(xs*2.0-ball[f,0],ys*2.0-ball[f,1]).min())
                 if best is None or d<best[0]: best=(d,f,p)
-        if best and best[0]<34*W/1280:
+        if best and best[0]<24*W/1280:
             d,f,p=best; fit=lambda idx:(np.array([np.polyfit(idx,S[idx,0],1)[0],np.polyfit(idx,S[idx,1],1)[0]]) if len(idx)>=3 else np.zeros(2))
             b_=[q for q in range(f-6,f) if q>=0 and np.isfinite(S[q,0])]; a_=[q for q in range(f+1,f+7) if q<T and np.isfinite(S[q,0])]
             ev=[e for e in ev if abs(e['frame']-f)>6]+[dict(frame=int(f),kind='hit',player=int(p),paddle_gap_px=round(d,1),v_before=[round(float(v),1) for v in fit(b_)],v_after=[round(float(v),1) for v in fit(a_)],change=0.0,confirmed_by='ball at paddle')]
     ev.sort(key=lambda e:e['frame'])
+    # one swing is one hit: of several hits by the same player within a second, keep the best supported one
+    kept=[]
+    for e in ev:
+        if e['kind']=='hit' and kept and kept[-1]['kind']=='hit' and kept[-1]['player']==e['player'] and e['frame']-kept[-1]['frame']<=30:
+            rank=lambda q:(0 if 'confirmed_by' not in q else 1, q['paddle_gap_px'])
+            if rank(e)<rank(kept[-1]): kept[-1]=e
+            continue
+        kept.append(e)
+    ev=kept
     Hm,corners,fr,ref=find_court(clip,T,ref); has=Hm is not None
     toref=lambda p,f:(C[ref]@np.linalg.inv(C[f])@np.array([p[0],p[1],1.0]))[:2]; out=[]; names=['Blue','Orange','Green','Pink']
     for e in ev:
