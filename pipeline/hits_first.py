@@ -16,25 +16,58 @@ BEFORE = 22        # frames kept before a hit: the wind-up
 AFTER_MAX = 60     # frames kept after it: follow-through and the start of the ball's flight
 
 
-def likely_hits(events, s):
-    """Sharp changes in the ball's path that could be a paddle. Bounces are kept for the table but need no GPU."""
+def likely_hits(events, s, ball=None, size=None):
+    """Moments worth a look on the GPU. Three kinds of evidence, any one is enough:
+      1. a sharp change in the ball's path that is not a plain floor bounce;
+      2. a "bounce" whose sideways direction reverses (a low ball hit back up looks like a bounce otherwise);
+      3. the ball vanishing or appearing in the middle of the picture (it is often lost at the paddle).
+    False alarms are cheap: the GPU step drops any moment with no player near the ball before doing real work.
+    Returns a list of dicts with at least "frame"."""
     out = []
     for e in events:
+        a = np.array(e["v_before"], float); b = np.array(e["v_after"], float); na = float(np.hypot(*a)); nb = float(np.hypot(*b))
+        if max(na, nb) > 150 * s:          # a jump across the picture is two different things joined up
+            continue
         if e["kind"] == "bounce":
+            keeps_going = a[0] * b[0] > 0 and 0.4 < abs(b[0]) / (abs(a[0]) + 1e-6) < 1.3
+            if keeps_going or abs(a[0]) < 2 * s:      # carries on the same way sideways: a floor bounce
+                continue
+            out.append(dict(frame=e["frame"], why="bounce that reverses"))
             continue
-        a = float(np.hypot(*e["v_before"])); b = float(np.hypot(*e["v_after"]))
-        if min(a, b) < 1.2 * s:          # the ball does not start from rest or stop dead: that is a tracking slip
+        if min(na, nb) < 1.2 * s or max(na, nb) < 4 * s:      # the ball does not start from rest or stop dead
             continue
-        if max(a, b) > 150 * s:          # a jump across the picture is two different things joined up
+        out.append(dict(frame=e["frame"], why="sharp change"))
+    if ball is not None and size is not None:
+        W, H = size; v = np.isfinite(ball[:, 0]); T = len(v); runs = []; st = None
+        for i in range(T + 1):
+            x = i < T and v[i]
+            if x and st is None: st = i
+            if not x and st is not None: runs.append((st, i - 1)); st = None
+        runs = [r for r in runs if r[1] - r[0] >= 3]          # a one- or two-frame blip is not the ball coming back
+        inside = lambda p: 0.04 * W < p[0] < 0.96 * W and 0.04 * H < p[1] < 0.96 * H
+        for k, (r0, r1) in enumerate(runs):
+            if r1 - r0 < 9:
+                continue
+            gap_after = (runs[k + 1][0] - r1 - 1) if k + 1 < len(runs) else T - 1 - r1
+            gap_before = (r0 - runs[k - 1][1] - 1) if k > 0 else r0
+            moved = float(np.hypot(*(ball[r1] - ball[r1 - 8]))) > 12 * s           # it was travelling, not sitting still
+            if gap_after >= 6 and r1 < T - 8 and inside(ball[r1]) and moved:
+                out.append(dict(frame=int(r1 + 2), why="ball vanished"))
+            moved0 = float(np.hypot(*(ball[r0 + 8] - ball[r0]))) > 12 * s
+            if gap_before >= 6 and r0 > 8 and inside(ball[r0]) and moved0:
+                out.append(dict(frame=int(max(0, r0 - 2)), why="ball appeared"))
+    out.sort(key=lambda e: e["frame"]); merged = []
+    for e in out:
+        if merged and e["frame"] - merged[-1]["frame"] <= 12:
+            merged[-1]["why"] += " + " + e["why"]
             continue
-        if max(a, b) < 4 * s:
-            continue
-        out.append(e)
-    return out
+        merged.append(dict(e))
+    return merged
 
 
-def plan(video, job, players=1):
+def plan(video, job, players=1, progress=lambda msg: None):
     os.makedirs(job, exist_ok=True)
+    progress('Finding every hit: tracking the ball')
     import cv2
     cap = cv2.VideoCapture(video); T = int(cap.get(7)); W = int(cap.get(3)); H = int(cap.get(4)); cap.release()
     s = W / 1280.0
@@ -42,11 +75,13 @@ def plan(video, job, players=1):
     _, ball, keep, C, pan = BT.run(video, "/tmp/_empty.npz")
     T = len(C)
     events, _ = BT.events(ball, C, np.zeros((0, T, 4, 4), bool), s)
-    hits = likely_hits(events, s)
+    hits = likely_hits(events, s, ball, (W, H))
     frames_all = sorted(e["frame"] for e in events)
     wins = []
     for e in hits:
         f = e["frame"]
+        if not any(np.isfinite(ball[g, 0]) for g in range(max(0, f - 6), min(T, f + 7))):
+            continue
         nxt = [g for g in frames_all if g > f + 8]
         f1 = min(T - 1, f + AFTER_MAX, (nxt[0] + 3) if nxt else T - 1)
         f1 = max(f1, min(T - 1, f + 20))
@@ -55,10 +90,14 @@ def plan(video, job, players=1):
             wins[-1]["f1"] = max(wins[-1]["f1"], f1); wins[-1]["hits"].append(f)
         else:
             wins.append(dict(f0=f0, f1=f1, hits=[f]))
+    progress(f'Cutting a clip around each of {len(wins)} likely hits')
     for k, w in enumerate(wins):
         f = w["hits"][0]
-        w["focus"] = [int(f - w["f0"]), float(ball[f, 0]), float(ball[f, 1])] if np.isfinite(ball[f, 0]) else None
+        near = [g for g in range(max(0, f - 6), min(T, f + 7)) if np.isfinite(ball[g, 0])]       # the ball may be lost right at the hit
+        g = min(near, key=lambda q: abs(q - f)) if near else None
+        w["focus"] = [int(f - w["f0"]), float(ball[g, 0]), float(ball[g, 1])] if g is not None else None
         d = f"{job}/w{k:02d}"; os.makedirs(d, exist_ok=True); w["dir"] = f"w{k:02d}"
+        json.dump([int(x - w["f0"]) for x in w["hits"]], open(f"{d}/hints.json", "w"))
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-vf", f"select='between(n\\,{w['f0']}\\,{w['f1']})',setpts=N/30/TB",
                         "-r", "30", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", f"{d}/clip.mp4"], check=True)
     np.savez(f"{job}/ball.npz", ball=ball, C=np.array(C))
@@ -69,7 +108,7 @@ def plan(video, job, players=1):
     return p
 
 
-def flights(job, video):
+def flights(job, video, fps_real=None):
     """Ball speed and landing for every confirmed hit, from the whole-video ball path (a hit's clip is too short to see
     where its ball ends up). Updates each clip's shots.json so the breakdown video can show the speed."""
     import cv2
@@ -122,8 +161,11 @@ def flights(job, video):
             segs.append(None); continue
         gb = SH.to_court(Hm, toref(ball[f1], f1)) * SP.FT if to_bounce else None
         segs.append((gf, e, w, K2, fr_, np.array([toref(ball[f], f) for f in fr_]), gb))
-    dts = [FB.fit_segment(K, R, t, sg[5], sg[4], ground_end=sg[6])["dt"] for sg in segs if sg and sg[6] is not None]
-    dt = float(np.median(dts)) if dts else None
+    if fps_real:                                   # normal-speed video: the frame rate is known
+        dt = 1.0 / fps_real
+    else:                                          # slow motion of unknown speed: gravity sets the time scale
+        dts = [FB.fit_segment(K, R, t, sg[5], sg[4], ground_end=sg[6])["dt"] for sg in segs if sg and sg[6] is not None]
+        dt = float(np.median(dts)) if dts else None
     info["real_frames_per_second"] = round(1 / dt) if dt else None
     for sg in segs:
         if sg is None or dt is None:
@@ -186,7 +228,7 @@ def merge(job):
 
 if __name__ == "__main__":
     if sys.argv[1] == "flights":
-        print(json.dumps(flights(sys.argv[2], sys.argv[3])))
+        print(json.dumps(flights(sys.argv[2], sys.argv[3], float(sys.argv[4]) if len(sys.argv) > 4 else None)))
     elif sys.argv[1] == "plan":
         p = plan(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 1)
         print(json.dumps({k: p[k] for k in ("video_frames", "ball_frames", "gpu_frames", "bounces")}))

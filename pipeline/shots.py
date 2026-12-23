@@ -1,4 +1,4 @@
-import sys, json, numpy as np, cv2
+import os, sys, json, numpy as np, cv2
 sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); import ball_track as track
 def court_homography(frame):
     """Ground-plane mapping from the far-side service box of the right half court (view-specific for now).
@@ -41,6 +41,24 @@ def to_court(Hm,p): q=Hm@np.array([p[0],p[1],1.0]); return q[:2]/q[2]
 def analyse(D,clip,ref):
     _,ball,keep,C,pan=track.run(clip,f'{D}/shot.npz'); Z=np.load(f'{D}/shot.npz'); shp=tuple(Z['mshape']); masks=np.ascontiguousarray(np.unpackbits(Z['masks'],axis=-1)[...,:shp[3]]).view(bool)
     W,H=[int(v) for v in Z['WH']]; K2=Z['pred_keypoints_2d']; K3=Z['pred_keypoints_3d']; T=len(C); ev,S=track.events(ball,C,masks,W/1280)
+    # Hits-first clips come with the frame where a hit is suspected. If the change-of-path test did not confirm it
+    # (the ball is often lost at the paddle), confirm it directly: did the ball come right up to a paddle there?
+    hints=json.load(open(f'{D}/hints.json')) if os.path.exists(f'{D}/hints.json') else []
+    for h in hints:
+        if any(e['kind']=='hit' and abs(e['frame']-h)<=10 for e in ev): continue
+        best=None
+        for f in range(max(0,h-12),min(T,h+13)):
+            if not np.isfinite(ball[f,0]): continue
+            for p in range(masks.shape[0]):
+                ys,xs=np.where(masks[p,f])
+                if len(xs)<5: continue
+                d=float(np.hypot(xs*2.0-ball[f,0],ys*2.0-ball[f,1]).min())
+                if best is None or d<best[0]: best=(d,f,p)
+        if best and best[0]<34*W/1280:
+            d,f,p=best; fit=lambda idx:(np.array([np.polyfit(idx,S[idx,0],1)[0],np.polyfit(idx,S[idx,1],1)[0]]) if len(idx)>=3 else np.zeros(2))
+            b_=[q for q in range(f-6,f) if q>=0 and np.isfinite(S[q,0])]; a_=[q for q in range(f+1,f+7) if q<T and np.isfinite(S[q,0])]
+            ev=[e for e in ev if abs(e['frame']-f)>6]+[dict(frame=int(f),kind='hit',player=int(p),paddle_gap_px=round(d,1),v_before=[round(float(v),1) for v in fit(b_)],v_after=[round(float(v),1) for v in fit(a_)],change=0.0,confirmed_by='ball at paddle')]
+    ev.sort(key=lambda e:e['frame'])
     Hm,corners,fr,ref=find_court(clip,T,ref); has=Hm is not None
     toref=lambda p,f:(C[ref]@np.linalg.inv(C[f])@np.array([p[0],p[1],1.0]))[:2]; out=[]; names=['Blue','Orange','Green','Pink']
     for e in ev:
