@@ -62,7 +62,8 @@ How it is built:
 - **Errors.** The page gets a plain message. Tracebacks and tool output go to `error.txt` in the job folder on the Volume.
 - **Code location.** The functions read the pipeline's Python files and `page.html` from `/data/code` on the
   Volume, so updating them is an upload to the Volume. A freshly uploaded file can read back stale for a few
-  seconds, so check it before deploying, and restart the app so containers pick it up.
+  seconds, so check it before deploying, and restart the app so containers pick it up. GitHub Actions can do
+  that upload and refresh; see **Deploying from GitHub** below.
 - **Staging.** `GROUNDIES_STAGE=test modal deploy pipeline/serve_app.py` deploys a second copy with its own app
   name, secret (`groundies-access-test`), code folder (`/data/code-test`), jobs folder and config file. Try changes
   there first; the live app is untouched.
@@ -85,6 +86,38 @@ Checked on the staging copy, by a script that plays the page's part:
 
 Not checked: the page against the live app in a real phone browser, a large phone upload, normal-speed footage,
 or any video longer than 33 seconds. The last change (one hit per swing) was checked on saved clips, not by a full run.
+
+## Deploying from GitHub
+
+The live app does not read this repo. It reads `/data/code` on the `groundies-data` Volume. Merging a pull
+request does nothing until those files are copied over. The workflow
+`.github/workflows/deploy-modal-pipeline.yml` does that copy with Modal's CLI, then deploys and rolls over
+the app so containers pick up the new files.
+
+It replaces only the code folder (`/code` for production, `/code-test` for staging). Job folders, config
+files, and everything else on the Volume are left alone. After the upload it checks that
+`version.py` on the Volume matches the repo, then checks that the live page footer shows the same
+`VERSION` and `UPDATED`.
+
+**One-time setup (owner)**
+
+1. Create a Modal token. In a terminal: `pip install modal` and `modal token new`, then copy the token id
+   and secret. A service user is better for CI: Modal dashboard → Settings → Service users → Create,
+   copy `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` (the secret is shown once), and give that user the
+   Contributor role on the environment that holds `groundies-serve`.
+2. In GitHub: repo **Settings → Secrets and variables → Actions → New repository secret**. Add
+   `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. Never commit those values.
+
+**When it runs**
+
+- A push to `main` that changes `pipeline/**` deploys **production**.
+- **Actions → Deploy GPU pipeline to Modal → Run workflow** lets you pick **staging** or **production**.
+  Manual runs default to staging. Staging writes `/data/code-test` and refreshes `groundies-serve-test`.
+  Production writes `/data/code` and refreshes `groundies-serve`.
+
+The workflow is not on `main` until this change is merged, so the first manual run is after merge.
+Until the two secrets exist, a run fails and does not touch Modal. After adding the secrets, re-run
+the failed workflow from the Actions tab, or start a manual staging run.
 
 ## Scoring hit detection
 
