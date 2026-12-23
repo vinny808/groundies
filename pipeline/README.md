@@ -1,6 +1,6 @@
 # Groundies GPU pipeline
 
-**Version 0.4.0** · Last updated 2026-12-23 (set in `version.py`, shown on the breakdown video and in `shots.json`)
+**Version 0.4.1** · Last updated 2026-12-23 (set in `version.py`, shown on the breakdown video and in `shots.json`)
 
 This folder is the rented-GPU route: it takes a short video of a pickleball point and produces 3D bodies,
 3D paddles, the ball's path, each hit and bounce, and a shot table with ball speed. It is separate from the
@@ -67,6 +67,9 @@ How it is built:
   name, secret (`groundies-access-test`), code folder (`/data/code-test`), jobs folder and config file. Try changes
   there first; the live app is untouched.
 - **Config.** `/data/serve_config.json` (or `-test`) holds `{"analyze_url": "<the analyze function's URL>"}`.
+- **Library.** `/api/jobs` lists every analysis kept on the Volume and `/api/delete/{job}` removes one. The page shows them
+  under "Your videos", saves a result through the phone's share sheet, shows upload progress, and asks the browser to
+  keep the screen awake while a job runs.
 - **Limits.** 600 MB per upload, landscape video only, one GPU job at a time. The original upload is deleted
   once it has been trimmed; the trimmed clip and results stay on the Volume.
 

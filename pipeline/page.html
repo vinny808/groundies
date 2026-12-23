@@ -34,6 +34,12 @@
   table { width:100%; border-collapse:collapse; font-size:15px; }
   th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; white-space:nowrap; }
   th { color:var(--dim); font-weight:600; font-size:13px; }
+  .lib { display:flex; gap:10px; align-items:center; padding:12px 0; border-bottom:1px solid var(--line); }
+  .lib:last-child { border-bottom:0; }
+  .lib .t { flex:1; min-width:0; }
+  .lib .t b { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .lib .t small { color:var(--dim); }
+  .lib button { width:auto; margin:0; padding:9px 13px; font-size:15px; }
   .hidden { display:none; }
   footer { color:var(--dim); font-size:13px; text-align:center; margin-top:26px; }
 </style>
@@ -72,24 +78,31 @@
     <div class="msg bad" id="pickMsg"></div>
   </div>
 
+  <div class="card hidden" id="libCard">
+    <h2>Your videos</h2>
+    <div id="lib"></div>
+    <p class="dim" style="font-size:14px;margin:8px 0 0">Every analysis is kept here until you delete it. Open one to watch it again or save it to your phone.</p>
+  </div>
+
   <div class="card hidden" id="progCard">
     <h2 id="progTitle">Working</h2>
     <div id="progStep" class="msg">Uploading</div>
     <div class="bar"><i id="progBar"></i></div>
     <div class="msg dim" id="progTime"></div>
-    <div class="msg dim">Keep this page open while it works. If you close it, the job pauses between stages and picks up again when you reopen the page.</div>
+    <div class="msg dim">Keep this page open while it works. It keeps your screen awake where the phone allows. If you leave, the job pauses and picks up again when you come back, and the result is saved under Your videos.</div>
   </div>
 
   <div class="card hidden" id="resCard">
     <h2>Breakdown</h2>
     <video id="result" controls playsinline loop></video>
-    <a id="dl" download="groundies-breakdown.mp4"><button class="ghost">Save the video</button></a>
+    <button class="ghost" id="save">Save to your phone</button>
+    <div id="saveMsg" class="msg dim"></div>
     <div id="summary" class="msg dim"></div>
     <div id="shotsWrap" class="hidden" style="margin-top:14px">
       <h2>Shots</h2>
       <div class="scroll"><table id="shots"></table></div>
     </div>
-    <button id="again">Analyze another video</button>
+    <button id="again">Back</button>
   </div>
 
   <footer>Groundies v__VERSION__ · updated __UPDATED__</footer>
@@ -108,6 +121,44 @@ const H = () => ({ "X-Access-Code": code });
 const show = (id, on=true) => $(id).classList.toggle("hidden", !on);
 const mode = () => document.querySelector("input[name=mode]:checked").value;
 const post = url => fetch(url, { method:"POST", headers:H() }).catch(()=>{});    // long calls; progress comes from status
+let lock = null, blob = null;
+async function awake(on) {                         // stop the screen sleeping mid-job, where the browser supports it
+  try { if (on && "wakeLock" in navigator && !lock) { lock = await navigator.wakeLock.request("screen"); lock.onrelease = () => lock = null; }
+        if (!on && lock) { await lock.release(); lock = null; } } catch(e) {}
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && poll) awake(true); });
+function upload(url, file, onProgress) {            // XMLHttpRequest, because fetch cannot report upload progress
+  return new Promise((ok, bad) => {
+    const x = new XMLHttpRequest(); x.open("POST", url); x.setRequestHeader("X-Access-Code", code);
+    x.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
+    x.onload = () => { try { const j = JSON.parse(x.responseText); x.status === 200 ? ok(j) : bad(new Error(j.detail || "Upload failed")); } catch(e) { bad(new Error("Upload failed")); } };
+    x.onerror = () => bad(new Error("The upload was interrupted. Check your connection and try again."));
+    x.send(file);
+  });
+}
+async function library() {
+  try {
+    const r = await fetch("api/jobs", { headers:H() }); if (!r.ok) return;
+    const rows = await r.json(), box = $("lib"); box.textContent = "";
+    for (const j of rows) {
+      const row = document.createElement("div"); row.className = "lib";
+      const t = document.createElement("div"); t.className = "t";
+      const b = document.createElement("b"); b.textContent = j.name || "Video";
+      const s = document.createElement("small");
+      const when = j.created ? new Date(j.created * 1000).toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" }) : "";
+      const working = ["uploaded","planning","planned","gpu_running","gpu_done","finishing","running"].includes(j.state);
+      const what = j.state === "done" ? (j.mode === "hits" ? (j.hits || 0) + " hit" + (j.hits === 1 ? "" : "s") : "all players") + ", " + (j.seconds || "?") + " s"
+                 : j.state === "error" ? "didn't finish" : working ? (j.quiet > 1800 ? "stopped part-way" : "in progress") : "";
+      s.textContent = [when, what].filter(Boolean).join(" · ");
+      t.appendChild(b); t.appendChild(s); row.appendChild(t);
+      if (j.state === "done" || (working && j.quiet <= 1800)) { const o = document.createElement("button"); o.className = "ghost"; o.textContent = j.state === "done" ? "Open" : "Resume"; o.onclick = () => { store.set("g_job", j.job); t0 = 0; asked = {}; watch(j.job); }; row.appendChild(o); }
+      const d = document.createElement("button"); d.className = "ghost"; d.textContent = "Delete";
+      d.onclick = async () => { if (!confirm("Delete this analysis? This can't be undone.")) return; await fetch("api/delete/" + j.job, { method:"POST", headers:H() }); if (store.get("g_job") === j.job) store.del("g_job"); library(); };
+      row.appendChild(d); box.appendChild(row);
+    }
+    show("libCard", rows.length > 0);
+  } catch(e) {}
+}
 const CLIP_STEPS = ["Uploaded","Starting the GPU","Preparing the clip","Finding people and paddles","Fitting 3D bodies","Outlining paddles","Saving","Tracking the ball","Drawing the breakdown video","Done"];
 
 async function tryCode() {
@@ -115,7 +166,7 @@ async function tryCode() {
   try {
     const r = await fetch("api/check", { method:"POST", headers:H() });
     if (!r.ok) throw new Error();
-    store.set("g_code", code); show("codeCard", false); show("pickCard");
+    store.set("g_code", code); show("codeCard", false); show("pickCard"); library();
     const j = store.get("g_job"); if (j) watch(j);
   } catch(e) { $("codeMsg").textContent = "That code didn't work."; show("codeCard"); }
 }
@@ -144,20 +195,23 @@ $("go").onclick = async () => {
   const f = $("file").files[0]; if (!f) return;
   const m = mode(), secs = Math.max(1, Math.min(MAXES[m], parseFloat($("len").value) || 1));
   if (f.size > 600e6) { $("pickMsg").textContent = "That file is over 600 MB. Trim it on your phone first."; return; }
-  $("go").disabled = true; show("pickCard", false); show("progCard"); show("resCard", false); asked = {};
-  $("progTitle").textContent = "Working"; $("progStep").className = "msg"; $("progStep").textContent = "Uploading " + (f.size/1e6).toFixed(0) + " MB"; $("progBar").style.width = "3%"; t0 = Date.now();
+  $("go").disabled = true; show("pickCard", false); show("libCard", false); show("progCard"); show("resCard", false); asked = {}; awake(true);
+  $("progTitle").textContent = "Uploading"; $("progStep").className = "msg"; $("progStep").textContent = "Uploading " + (f.size/1e6).toFixed(0) + " MB"; $("progBar").style.width = "0%"; $("progTime").textContent = ""; t0 = Date.now();
   try {
     const q = new URLSearchParams({ start:$("start").value||"0", seconds:secs, slowmo:$("slowmo").checked?1:0, mode:m, name:f.name });
-    const r = await fetch("api/upload?" + q, { method:"POST", headers:H(), body:f });
-    if (!r.ok) throw new Error((await r.json().catch(()=>({}))).detail || "Upload failed");
-    const { job } = await r.json();
-    store.set("g_job", job);
+    const { job } = await upload("api/upload?" + q, f, (sent, total) => {
+      const el = (Date.now() - t0) / 1000, rate = sent / Math.max(el, 0.5), left = (total - sent) / Math.max(rate, 1);
+      $("progBar").style.width = Math.round(100 * sent / total) + "%";
+      $("progStep").textContent = "Uploading: " + (sent/1e6).toFixed(0) + " of " + (total/1e6).toFixed(0) + " MB";
+      $("progTime").textContent = (rate/1e6).toFixed(1) + " MB a second" + (sent < total ? ", about " + (left >= 90 ? Math.round(left/60) + " min" : Math.max(1, Math.round(left)) + " s") + " left" : ", saving");
+    });
+    store.set("g_job", job); t0 = Date.now(); $("progTitle").textContent = "Working"; $("progBar").style.width = "3%";
     watch(job);
   } catch(e) { fail(e.message); }
   $("go").disabled = false;
 };
 
-function fail(m) { clearInterval(poll); store.del("g_job"); $("progTitle").textContent = "Couldn't finish"; $("progStep").className = "msg bad"; $("progStep").textContent = m; $("progBar").style.width = "0"; show("progCard"); show("pickCard"); }
+function fail(m) { clearInterval(poll); poll = null; awake(false); library(); store.del("g_job"); $("progTitle").textContent = "Couldn't finish"; $("progStep").className = "msg bad"; $("progStep").textContent = m; $("progBar").style.width = "0"; show("progCard"); show("pickCard"); }
 
 // The job moves through stages; each stage is started by this page when the one before it has finished.
 function nudge(job, s) {
@@ -174,7 +228,8 @@ function nudge(job, s) {
 }
 
 function watch(job) {
-  show("pickCard", false); show("progCard"); if (!t0) t0 = Date.now();
+  show("pickCard", false); show("libCard", false); show("resCard", false); show("progCard"); if (!t0) t0 = Date.now(); awake(true);
+  $("progTitle").textContent = "Working"; $("progStep").className = "msg";
   clearInterval(poll);
   const tick = async () => {
     try {
@@ -190,7 +245,7 @@ function watch(job) {
       const el = Math.round((Date.now() - begun)/1000);
       $("progTime").textContent = (el >= 60 ? Math.floor(el/60) + " min " : "") + (el % 60) + " s so far";
       if (s.state === "error") return fail(s.step || "Something went wrong.");
-      if (s.state === "done") { clearInterval(poll); return done(job, s); }
+      if (s.state === "done") { clearInterval(poll); poll = null; awake(false); return done(job, s); }
       const quiet = Date.now()/1000 - s.updated;
       if (["planning","gpu_running","finishing","running"].includes(s.state) && quiet > 1200) return fail("The analysis stopped responding. Try again.");
       nudge(job, s);
@@ -201,13 +256,13 @@ function watch(job) {
 
 async function done(job, s) {
   const m = s.summary || {};
-  show("shotsWrap", false); $("result").removeAttribute("src"); show("result", !m.no_video); show("dl", !m.no_video);
+  show("shotsWrap", false); $("result").removeAttribute("src"); show("result", !m.no_video); show("save", !m.no_video); $("saveMsg").textContent = ""; blob = null;
   if (!m.no_video) {
     $("progStep").textContent = "Loading the video";
     const v = await fetch("api/video/" + job, { headers:H() });
     if (!v.ok) return fail("The video could not be loaded.");
-    const url = URL.createObjectURL(await v.blob());
-    $("result").src = url; $("dl").href = url;
+    blob = await v.blob();
+    $("result").src = URL.createObjectURL(blob);
   }
   const secs = Math.round((m.frames || 0) / 30);
   $("summary").textContent = m.mode === "hits"
@@ -242,7 +297,16 @@ function table(d, m) {
   show("shotsWrap");
 }
 
-$("again").onclick = () => { store.del("g_job"); show("resCard", false); show("pickCard"); show("trim", false); $("file").value = ""; };
+$("save").onclick = async () => {                    // the share sheet is how a web page hands a video to Photos or Files on a phone
+  if (!blob) return;
+  const file = new File([blob], "groundies-breakdown.mp4", { type:"video/mp4" });
+  try {
+    if (navigator.canShare && navigator.canShare({ files:[file] })) { await navigator.share({ files:[file], title:"Groundies breakdown" }); return; }
+  } catch(e) { if (e && e.name === "AbortError") return; }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "groundies-breakdown.mp4"; document.body.appendChild(a); a.click(); a.remove();
+  $("saveMsg").textContent = "Downloading. On iPhone, look in the Files app under Downloads.";
+};
+$("again").onclick = () => { store.del("g_job"); $("result").pause(); show("resCard", false); show("pickCard"); show("trim", false); $("file").value = ""; library(); };
 </script>
 </body>
 </html>
