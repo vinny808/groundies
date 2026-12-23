@@ -106,12 +106,21 @@ def caption_for(folder, hit):
         facts.append(f"paddle face {abs(face)}° {'open' if face >= 0 else 'closed'}")
     if facts:
         lines.append(" · ".join(facts))
+    try:
+        import mechanics
+        mech = mechanics.caption_bits(hit)
+    except Exception:
+        mech = []
+    if mech:
+        lines.append(" · ".join(mech))
     lines.append("")
     lines.append("What do you see in this swing?")
     lines.append("#pickleball #pickleballtips #slowmotion")
     voice = title or "Watch the contact"
     if hit.get("speed_mph") is not None:
         voice += f". The ball leaves at {int(hit['speed_mph'])} miles an hour."
+    if mech:
+        voice += " " + ", ".join(mech) + "."
     return "\n".join(lines), voice, face
 
 

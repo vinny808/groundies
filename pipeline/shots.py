@@ -38,7 +38,7 @@ def find_court(clip,T,ref='auto'):
         except Exception: continue
     return None,None,fr,refs[0]
 def to_court(Hm,p): q=Hm@np.array([p[0],p[1],1.0]); return q[:2]/q[2]
-def analyse(D,clip,ref):
+def analyse(D,clip,ref,fps=None):
     _,ball,keep,C,pan=track.run(clip,f'{D}/shot.npz'); Z=np.load(f'{D}/shot.npz'); shp=tuple(Z['mshape']); masks=np.ascontiguousarray(np.unpackbits(Z['masks'],axis=-1)[...,:shp[3]]).view(bool)
     W,H=[int(v) for v in Z['WH']]; K2=Z['pred_keypoints_2d']; K3=Z['pred_keypoints_3d']; T=len(C); ev,S=track.events(ball,C,masks,W/1280)
     # Hits-first clips come with the frame where a hit is suspected. If the change-of-path test did not confirm it
@@ -95,6 +95,12 @@ def analyse(D,clip,ref):
             d=dict(frame=int(f),t=round(f/30,2),event='hit',player=names[p],hand=hand,hand_share=round(float(np.mean(votes)),2),wing=('two-handed, side unclear' if both and abs(side)<0.15 else ('side unclear' if abs(side)<0.15 else ('two-handed ' if both else '')+wing)),side_m=round(side,2),shot=kind,ball_rise_in_body_heights=round(float(rise),2),contact_height='above head' if overhead else ('above waist' if b[1]<(k2[9][1]+k2[10][1])/2 else 'below waist'))
             if side_ct=='right side': d['feet_from_net_ft']=round(float(foot[0]),1); d['feet_from_far_sideline_ft']=round(float(foot[1]),1)
             out.append(d)
+    try:
+        import mechanics
+        mechanics.attach_to_events(D,out,fps=fps or 30.0,speeds_are_real=bool(fps),ball_events=ev)
+    except Exception as e:
+        for d in out:
+            if d.get('event')=='hit': d['mechanics_error']=str(e)[:160]
     return out,Hm,corners,fr,ball,C,ref
 def add_flight(D,out,Hm,ball,C,ref,fps_real=None):
     """3D flight of the ball after each hit: real speed, peak height, landing spot, and shot type from the 3D path."""
@@ -143,12 +149,21 @@ def add_flight(D,out,Hm,ball,C,ref,fps_real=None):
         else: o['shot']='drive'
     return info
 if __name__=='__main__':
-    D,clip,ref=sys.argv[1],sys.argv[2],sys.argv[3]; out,Hm,corners,fr,ball,C,ref=analyse(D,clip,ref)
+    D,clip,ref=sys.argv[1],sys.argv[2],sys.argv[3]; fps=float(sys.argv[4]) if len(sys.argv)>4 else None
+    out,Hm,corners,fr,ball,C,ref=analyse(D,clip,ref,fps)
     from version import VERSION, UPDATED
     info=dict(court_found=Hm is not None)
     if Hm is not None:
         try: info.update(add_flight(D,out,Hm,ball,C,ref,float(sys.argv[4]) if len(sys.argv)>4 else None))
         except Exception as e: info['flight_error']=str(e)[:200]
+    real=info.get('real_frames_per_second')
+    if real and not fps:
+        try:
+            import mechanics
+            mechanics.attach_to_events(D,out,fps=float(real),speeds_are_real=True)
+        except Exception as e:
+            for d in out:
+                if d.get('event')=='hit': d['mechanics_error']=str(e)[:160]
     print(json.dumps(info))
     for o in out: print(json.dumps(o))
     json.dump(dict(version=VERSION,updated=UPDATED,ball_frames=int(np.isfinite(ball[:,0]).sum()),frames=int(len(C)),camera=info,events=out),open(f'{D}/shots.json','w'),indent=1)

@@ -15,7 +15,7 @@ Each hit folder contains:
 | `vertical.mp4` | 1080×1920 crop of the source clip, zoomed on the hitter |
 | `teach.mp4` | Teaching-look 3D reel of the same hit |
 | `split.mp4` | Source crop stacked over the teaching reel |
-| `caption.txt` | Suggested caption from the shot table |
+| `caption.txt` | Suggested caption from the shot table, including confident mechanics labels |
 | `shot.json` | Shot-table row. Paddle face angle is included only when the outline is a close-up |
 
 `pack.json` lists the hits, captions, and a short voiceover line. The same folder is also written as `content-pack.zip`.
