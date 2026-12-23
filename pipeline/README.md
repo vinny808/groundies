@@ -1,5 +1,7 @@
 # Groundies GPU pipeline
 
+**Version 0.2.0** · Last updated 2026-12-21 (set in `version.py`, shown on the breakdown video and in `shots.json`)
+
 This folder is the rented-GPU route: it takes a short video of a pickleball point and produces 3D bodies,
 3D paddles, the ball's path, each hit and bounce, and a shot table with ball speed. It is separate from the
 phone-only page at the top of the repo and is not wired into that page yet.
@@ -10,19 +12,42 @@ No videos, tracking data or model weights are kept in this repo.
 
 | Step | File | Runs on |
 |---|---|---|
-| Find players, fit a 3D body to each, outline each paddle | `modal_app.py` | Modal, one GPU (A10G, L4 or L40S) |
+| Find players, fit a 3D body to each, outline each paddle | `gpu_core.py` (called by `modal_app.py` and `serve_app.py`) | Modal, one GPU (A10G, L4 or L40S) |
+| Web page, upload, job status and results | `serve_app.py`, `page.html` | Modal, CPU plus the GPU function |
 | Track the ball, find hits and bounces | `ball_track.py` | Any CPU |
 | Fit a 3D paddle to each outline | `shotlib.py` | Any CPU |
 | Court lines, camera, shot table, ball speed | `shots.py`, `speed.py`, `fitball.py` | Any CPU |
 | Draw the breakdown video | `render.py` | Any CPU |
 
-## Running it
+## Self-serve web page
+
+`serve_app.py` puts the whole thing behind a web page: enter an access code, pick a video, choose the start and a
+length of up to 12 seconds, and wait. It shows progress, then the breakdown video and the shot table.
+
+- **Two web functions.** `web` (CPU) serves `page.html`, stores the upload on the `groundies-data` Volume and reads
+  status and results back. `analyze` (GPU) is called by the page with the job id and runs everything, writing
+  progress to the Volume. Both use `restrict_modal_access=True`, which is why the page calls `analyze` itself
+  instead of `web` spawning it.
+- **Access code.** Every request needs the value of `ACCESS_CODE` in the Modal Secret `groundies-access`.
+  Set it in the Modal dashboard, never in this repo. The page itself is public; nothing behind it is.
+- **Code location.** The functions read the pipeline's Python files and `page.html` from `/data/code` on the
+  Volume, so updating them is an upload to the Volume, not a redeploy.
+- **Config.** `/data/serve_config.json` holds `{"analyze_url": "<the analyze function's URL>"}`.
+- **Limits.** 12 seconds per job, 600 MB per upload, landscape video only, one analysis at a time.
+  The original upload is deleted when the job finishes; the trimmed clip and results stay on the Volume.
+
+Checked: every endpoint with and without the code; one full job through the deployed app (a 4-second, two-player
+clip: 211 seconds, video and shot file returned); a job surviving the caller disconnecting; and the page's whole
+flow in headless Chrome against a stand-in server. Not checked: the page against the live app in a real phone
+browser, a large phone upload, or normal-speed footage.
+
+## Running it by hand
 
 1. Put the clip on the `groundies-data` Modal Volume as `<folder>/clip.mp4`.
 2. `modal deploy pipeline/modal_app.py`, then call `run_shot("/data/<folder>", 4)`. It writes `<folder>/out/shot.npz`.
 3. Download `shot.npz` next to the clip in a local folder `D`.
-4. `python pipeline/shots.py D D/clip.mp4 <reference frame> [real frames per second]` writes `D/shots.json`
-   and `D/court.jpg`. The reference frame is any frame with the court lines clearly visible.
+4. `python pipeline/shots.py D D/clip.mp4 auto [real frames per second]` writes `D/shots.json`
+   and `D/court.jpg`. `auto` picks a frame where the court lines can be found; a frame number forces one.
    Leave the frame rate out for slow-motion footage of unknown speed and it is estimated from gravity.
 5. `python pipeline/render.py D D/clip.mp4 D/breakdown.mp4` draws the video. It uses `shots.json` if it is there.
 
