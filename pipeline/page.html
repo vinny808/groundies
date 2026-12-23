@@ -14,33 +14,34 @@
   .sub { color:var(--dim); margin:0 0 18px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin:14px 0; }
   .card h2 { font-size:17px; margin:0 0 10px; }
-  label { display:block; color:var(--dim); font-size:14px; margin:10px 0 4px; }
+  label { display:block; color:var(--dim); font-size:14px; margin:12px 0 4px; }
   input[type=password], input[type=text], input[type=number] { width:100%; padding:12px; border-radius:10px; border:1px solid var(--line); background:#0d1117; color:var(--text); font-size:16px; }
-  input[type=range] { width:100%; }
   button { width:100%; padding:14px; border:0; border-radius:12px; background:var(--accent); color:#1a1400; font-size:17px; font-weight:700; margin-top:12px; }
   button.ghost { background:transparent; color:var(--text); border:1px solid var(--line); font-weight:600; }
   button:disabled { opacity:.45; }
   video { width:100%; border-radius:10px; background:#000; display:block; }
-  .row { display:flex; gap:10px; align-items:center; }
+  .row { display:flex; gap:10px; align-items:flex-end; }
   .row > * { flex:1; }
+  .mode { display:flex; gap:10px; align-items:flex-start; margin:8px 0 0; padding:12px; border:1px solid var(--line); border-radius:12px; color:var(--text); font-size:15px; }
+  .mode input, .check input { width:22px; height:22px; flex:none; margin-top:1px; }
+  .mode small { color:var(--dim); font-size:13.5px; }
   .check { display:flex; gap:10px; align-items:flex-start; margin-top:12px; color:var(--text); font-size:15px; }
-  .check input { width:22px; height:22px; flex:none; margin-top:1px; }
   .msg { margin-top:10px; font-size:15px; }
   .bad { color:var(--bad); } .ok { color:var(--ok); } .dim { color:var(--dim); }
   .bar { height:8px; background:#0d1117; border-radius:99px; overflow:hidden; margin-top:12px; }
   .bar i { display:block; height:100%; width:0; background:var(--accent); transition:width .6s; }
+  .scroll { overflow-x:auto; }
   table { width:100%; border-collapse:collapse; font-size:15px; }
-  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; white-space:nowrap; }
   th { color:var(--dim); font-weight:600; font-size:13px; }
   .hidden { display:none; }
   footer { color:var(--dim); font-size:13px; text-align:center; margin-top:26px; }
-  a { color:var(--accent); }
 </style>
 </head>
 <body>
 <main>
   <h1>Ground<span>ies</span></h1>
-  <p class="sub">Upload a pickleball clip. Get 3D players and paddles, the ball's path, each hit, and ball speed.</p>
+  <p class="sub">Upload a pickleball video. Get every hit in 3D with the real paddle, the ball's path, and ball speed.</p>
 
   <div class="card" id="codeCard">
     <h2>Access code</h2>
@@ -54,16 +55,19 @@
     <input type="file" id="file" accept="video/*">
     <p class="dim" style="font-size:14px;margin:8px 0 0">Film sideways (landscape) with the whole play in view. On iPhone, picking from <b>Files</b> sends the original; picking from Photos may shrink it.</p>
     <div id="trim" class="hidden">
-      <label>2. Scrub to where the point starts</label>
+      <label>2. Scrub to where play starts</label>
       <video id="preview" controls playsinline muted></video>
-      <div class="row">
-        <div><label>Start (seconds)</label><input type="number" id="start" min="0" step="0.1" value="0"></div>
-        <div><label>Length: <b id="lenv">8</b> s</label><input type="range" id="len" min="3" max="__MAX_SECONDS__" step="1" value="8"></div>
-      </div>
       <button class="ghost" id="useNow">Use the video's current position as the start</button>
-      <label class="check"><input type="checkbox" id="slowmo"><span>This clip is already slow motion (a replay or slow-mo recording). Leave off for normal-speed video.</span></label>
+      <label>3. What to analyse</label>
+      <label class="mode"><input type="radio" name="mode" value="hits" checked><span><b>Every hit</b><br><small>Up to __WHOLE_MAX__ seconds of video. Finds each hit and zooms in on the hitter.</small></span></label>
+      <label class="mode"><input type="radio" name="mode" value="clip"><span><b>One short stretch</b><br><small>Up to __CLIP_MAX__ seconds, with every player in 3D on every frame.</small></span></label>
+      <div class="row">
+        <div><label>Start (seconds)</label><input type="number" id="start" min="0" step="0.1" value="0" inputmode="decimal"></div>
+        <div><label>Length (seconds, up to <span id="maxv">__WHOLE_MAX__</span>)</label><input type="number" id="len" min="1" step="1" value="30" inputmode="numeric"></div>
+      </div>
+      <label class="check"><input type="checkbox" id="slowmo"><span>This video is already slow motion (a replay or slow-mo recording). Leave off for normal-speed video.</span></label>
       <button id="go">Analyze</button>
-      <p class="dim" style="font-size:14px;margin:8px 0 0">Takes roughly 5 to 12 minutes and uses your Modal credit (about 10 to 20 cents for 12 seconds of video).</p>
+      <p class="dim" id="costNote" style="font-size:14px;margin:8px 0 0"></p>
     </div>
     <div class="msg bad" id="pickMsg"></div>
   </div>
@@ -73,7 +77,7 @@
     <div id="progStep" class="msg">Uploading</div>
     <div class="bar"><i id="progBar"></i></div>
     <div class="msg dim" id="progTime"></div>
-    <div class="msg dim">You can leave this page open in the background. If you close it, reopen this page later and it will pick the job back up.</div>
+    <div class="msg dim">Keep this page open while it works. If you close it, the job pauses between stages and picks up again when you reopen the page.</div>
   </div>
 
   <div class="card hidden" id="resCard">
@@ -83,25 +87,28 @@
     <div id="summary" class="msg dim"></div>
     <div id="shotsWrap" class="hidden" style="margin-top:14px">
       <h2>Shots</h2>
-      <table id="shots"></table>
+      <div class="scroll"><table id="shots"></table></div>
     </div>
-    <button id="again">Analyze another clip</button>
+    <button id="again">Analyze another video</button>
   </div>
 
   <footer>Groundies v__VERSION__ · updated __UPDATED__</footer>
 </main>
 <script>
 const ANALYZE_URL = "__ANALYZE_URL__";
+const MAXES = { hits: __WHOLE_MAX__, clip: __CLIP_MAX__ };
 const $ = id => document.getElementById(id);
 const mem = {};                                   // fallback when storage is unavailable
 const store = { get(k){ try { return localStorage.getItem(k) ?? mem[k]; } catch(e){ return mem[k]; } },
                 set(k,v){ mem[k]=v; try { localStorage.setItem(k,v); } catch(e){} },
                 del(k){ delete mem[k]; try { localStorage.removeItem(k); } catch(e){} } };
 let code = store.get("g_code") || "";
-let poll = null, t0 = 0;
+let poll = null, t0 = 0, asked = {};
 const H = () => ({ "X-Access-Code": code });
 const show = (id, on=true) => $(id).classList.toggle("hidden", !on);
-const STEPS = ["Uploaded","Preparing the clip","Finding people and paddles","Fitting 3D bodies","Outlining paddles","Saving","Tracking the ball","Drawing the breakdown video","Done"];
+const mode = () => document.querySelector("input[name=mode]:checked").value;
+const post = url => fetch(url, { method:"POST", headers:H() }).catch(()=>{});    // long calls; progress comes from status
+const CLIP_STEPS = ["Uploaded","Starting the GPU","Preparing the clip","Finding people and paddles","Fitting 3D bodies","Outlining paddles","Saving","Tracking the ball","Drawing the breakdown video","Done"];
 
 async function tryCode() {
   $("codeMsg").textContent = "";
@@ -115,32 +122,56 @@ async function tryCode() {
 $("saveCode").onclick = () => { code = $("code").value.trim(); if (code) tryCode(); };
 if (code) tryCode();
 
+function fitLength() {
+  const m = mode(), max = MAXES[m], dur = $("preview").duration, st = parseFloat($("start").value) || 0;
+  $("maxv").textContent = max; $("len").max = max;
+  const left = isFinite(dur) ? Math.max(1, Math.floor(dur - st)) : max;
+  $("len").value = m === "hits" ? Math.min(max, left) : Math.min(8, left);
+  $("costNote").textContent = m === "hits"
+    ? "Uses your Modal credit: roughly 2 to 3 cents per hit found. Takes a few minutes for the first hit, then about 2 minutes per hit."
+    : "Uses your Modal credit: about 10 to 20 cents for 12 seconds. Takes roughly 5 to 12 minutes.";
+}
 $("file").onchange = () => {
   const f = $("file").files[0]; $("pickMsg").textContent = "";
   if (!f) return;
-  $("preview").src = URL.createObjectURL(f); show("trim");
+  $("preview").src = URL.createObjectURL(f); $("start").value = 0; show("trim");
+  $("preview").onloadedmetadata = fitLength; fitLength();
 };
-$("len").oninput = () => $("lenv").textContent = $("len").value;
-$("useNow").onclick = () => $("start").value = $("preview").currentTime.toFixed(1);
+document.querySelectorAll("input[name=mode]").forEach(r => r.onchange = fitLength);
+$("useNow").onclick = () => { $("start").value = $("preview").currentTime.toFixed(1); fitLength(); };
 
 $("go").onclick = async () => {
   const f = $("file").files[0]; if (!f) return;
+  const m = mode(), secs = Math.max(1, Math.min(MAXES[m], parseFloat($("len").value) || 1));
   if (f.size > 600e6) { $("pickMsg").textContent = "That file is over 600 MB. Trim it on your phone first."; return; }
-  $("go").disabled = true; show("pickCard", false); show("progCard"); show("resCard", false);
+  $("go").disabled = true; show("pickCard", false); show("progCard"); show("resCard", false); asked = {};
   $("progTitle").textContent = "Working"; $("progStep").className = "msg"; $("progStep").textContent = "Uploading " + (f.size/1e6).toFixed(0) + " MB"; $("progBar").style.width = "3%"; t0 = Date.now();
   try {
-    const q = new URLSearchParams({ start:$("start").value||"0", seconds:$("len").value, slowmo:$("slowmo").checked?1:0, name:f.name });
+    const q = new URLSearchParams({ start:$("start").value||"0", seconds:secs, slowmo:$("slowmo").checked?1:0, mode:m, name:f.name });
     const r = await fetch("api/upload?" + q, { method:"POST", headers:H(), body:f });
     if (!r.ok) throw new Error((await r.json().catch(()=>({}))).detail || "Upload failed");
     const { job } = await r.json();
     store.set("g_job", job);
-    fetch(ANALYZE_URL + "/run/" + job, { method:"POST", headers:H() }).catch(()=>{});   // long call; progress comes from status
     watch(job);
   } catch(e) { fail(e.message); }
   $("go").disabled = false;
 };
 
 function fail(m) { clearInterval(poll); store.del("g_job"); $("progTitle").textContent = "Couldn't finish"; $("progStep").className = "msg bad"; $("progStep").textContent = m; $("progBar").style.width = "0"; show("progCard"); show("pickCard"); }
+
+// The job moves through stages; each stage is started by this page when the one before it has finished.
+function nudge(job, s) {
+  const next = { hits: { uploaded:"api/plan/"+job, planned:ANALYZE_URL+"/run/"+job, gpu_done:"api/finish/"+job },
+                 clip: { uploaded:ANALYZE_URL+"/run/"+job } }[s.mode || "clip"][s.state];
+  const quiet = Date.now()/1000 - s.updated;
+  const again = { planning:"api/plan/"+job, finishing:"api/finish/"+job, gpu_running:ANALYZE_URL+"/run/"+job, running:ANALYZE_URL+"/run/"+job }[s.state];
+  if (s.state === "gpu_running" || s.state === "running") fetch(ANALYZE_URL + "/alive", { headers:H() }).catch(()=>{});   // keeps the GPU container up
+  if (!next && again && quiet > 200) { if (!asked["r"+s.state] || Date.now() - asked["r"+s.state] > 60000) { asked["r"+s.state] = Date.now(); post(again); } return; }   // a stage went quiet: restart it, it resumes where it stopped
+  if (!next) return;
+  const key = s.state, now = Date.now();
+  if (asked[key] && now - asked[key] < 45000) return;          // asked recently; give it time to pick the job up
+  asked[key] = now; post(next);
+}
 
 function watch(job) {
   show("pickCard", false); show("progCard"); if (!t0) t0 = Date.now();
@@ -151,53 +182,63 @@ function watch(job) {
       if (r.status === 404) return fail("That job is no longer available.");
       if (!r.ok) return;
       const s = await r.json();
-      const i = Math.max(0, STEPS.findIndex(x => (s.step||"").startsWith(x)));
       $("progStep").textContent = s.step || "Starting";
-      $("progBar").style.width = Math.max(5, Math.round(100 * i / (STEPS.length - 1))) + "%";
+      let pct = s.pct;
+      if ((s.mode || "clip") === "clip") { const i = Math.max(0, CLIP_STEPS.findIndex(x => (s.step||"").startsWith(x))); pct = Math.round(100 * i / (CLIP_STEPS.length - 1)); }
+      $("progBar").style.width = Math.max(4, pct || 4) + "%";
       const begun = s.started ? s.started*1000 : t0;
-      $("progTime").textContent = Math.round((Date.now() - begun)/1000) + " s so far";
-      if (s.state === "uploaded" && Date.now()/1000 - s.updated > 20)                    // analysis never started: ask again
-        fetch(ANALYZE_URL + "/run/" + job, { method:"POST", headers:H() }).catch(()=>{});
-      if (s.state === "running" && Date.now()/1000 - s.updated > 900) return fail("The analysis stopped responding. Try again.");
+      const el = Math.round((Date.now() - begun)/1000);
+      $("progTime").textContent = (el >= 60 ? Math.floor(el/60) + " min " : "") + (el % 60) + " s so far";
       if (s.state === "error") return fail(s.step || "Something went wrong.");
-      if (s.state === "done") { clearInterval(poll); done(job, s); }
+      if (s.state === "done") { clearInterval(poll); return done(job, s); }
+      const quiet = Date.now()/1000 - s.updated;
+      if (["planning","gpu_running","finishing","running"].includes(s.state) && quiet > 1200) return fail("The analysis stopped responding. Try again.");
+      nudge(job, s);
     } catch(e) {}
   };
   tick(); poll = setInterval(tick, 5000);
 }
 
 async function done(job, s) {
-  $("progStep").textContent = "Loading the video";
-  const v = await fetch("api/video/" + job, { headers:H() });
-  if (!v.ok) return fail("The video could not be loaded.");
-  const url = URL.createObjectURL(await v.blob());
-  $("result").src = url; $("dl").href = url;
   const m = s.summary || {};
-  $("summary").textContent = (m.players||0) + " player" + (m.players===1?"":"s") + " tracked over " + (m.frames||0) + " frames. Took " + (m.gpu_seconds||"?") + " s of GPU time.";
-  show("shotsWrap", false);
+  show("shotsWrap", false); $("result").removeAttribute("src"); show("result", !m.no_video); show("dl", !m.no_video);
+  if (!m.no_video) {
+    $("progStep").textContent = "Loading the video";
+    const v = await fetch("api/video/" + job, { headers:H() });
+    if (!v.ok) return fail("The video could not be loaded.");
+    const url = URL.createObjectURL(await v.blob());
+    $("result").src = url; $("dl").href = url;
+  }
+  const secs = Math.round((m.frames || 0) / 30);
+  $("summary").textContent = m.mode === "hits"
+    ? (m.hits ? m.hits + " hit" + (m.hits === 1 ? "" : "s") + " found in " + secs + " s of video" : "No hits were found in " + secs + " s of video")
+      + (m.candidates > m.hits ? " (" + (m.candidates - m.hits) + " other moment" + (m.candidates - m.hits === 1 ? "" : "s") + " checked and set aside)" : "") + ". Used " + (m.gpu_seconds || 0) + " s of GPU time."
+    : (m.players||0) + " player" + (m.players===1?"":"s") + " tracked over " + (m.frames||0) + " frames. Took " + (m.gpu_seconds||"?") + " s of GPU time.";
   try {
     const r = await fetch("api/shots/" + job, { headers:H() });
-    if (r.ok) table(await r.json());
+    if (r.ok) table(await r.json(), m);
   } catch(e) {}
   show("progCard", false); show("resCard"); t0 = 0;
 }
 
-function table(d) {
-  const ev = d.events || []; if (!ev.length) { $("summary").textContent += " No hits or bounces were found."; return; }
+function table(d, m) {
+  const ev = d.events || []; if (!ev.length) return;
   const cell = t => { const td = document.createElement("td"); td.textContent = t; return td; };
   const tb = $("shots"); tb.textContent = "";
-  const hr = document.createElement("tr"); ["Time","Event","Player","Shot","Speed","Lands"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.appendChild(th); }); tb.appendChild(hr);
+  const hr = document.createElement("tr"); ["Time","Event","Who","Shot","Speed","Lands"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.appendChild(th); }); tb.appendChild(hr);
+  let missing = 0;
   for (const e of ev) {
     const tr = document.createElement("tr");
     const hit = e.event === "hit";
-    tr.appendChild(cell(e.t.toFixed(2) + " s")); tr.appendChild(cell(hit ? "Hit" : "Bounce")); tr.appendChild(cell(e.player || ""));
+    if (hit && e.speed_mph == null) missing++;
+    tr.appendChild(cell(e.t.toFixed(2) + " s")); tr.appendChild(cell(hit ? "Hit" : "Bounce"));
+    tr.appendChild(cell(hit ? (e.hitter_side ? e.hitter_side[0].toUpperCase() + e.hitter_side.slice(1) + " side" : (e.player || "")) : ""));
     tr.appendChild(cell(hit ? [e.wing && !/unclear/.test(e.wing) ? e.wing : "", e.shot].filter(Boolean).join(" ") : (e.zone || "")));
     tr.appendChild(cell(e.speed_mph != null ? e.speed_mph + " mph" : ""));
     tr.appendChild(cell(hit ? (e.lands_from_net_ft != null ? e.lands_from_net_ft + " ft past net" : "") : (e.from_net_ft != null ? e.from_net_ft + " ft from net" + (e.in_court === false ? " (out)" : "") : "")));
     tb.appendChild(tr);
   }
-  const c = d.camera || {};
-  if (!c.court_found) $("summary").textContent += " Court lines weren't found from this camera angle, so speed and landing spots are left out.";
+  if (missing) $("summary").textContent += " Speed is left blank where the ball's flight couldn't be measured reliably.";
   show("shotsWrap");
 }
 

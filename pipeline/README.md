@@ -1,6 +1,6 @@
 # Groundies GPU pipeline
 
-**Version 0.3.0** · Last updated 2026-12-22 (set in `version.py`, shown on the breakdown video and in `shots.json`)
+**Version 0.4.0** · Last updated 2026-12-23 (set in `version.py`, shown on the breakdown video and in `shots.json`)
 
 This folder is the rented-GPU route: it takes a short video of a pickleball point and produces 3D bodies,
 3D paddles, the ball's path, each hit and bounce, and a shot table with ball speed. It is separate from the
@@ -36,29 +36,59 @@ No videos, tracking data or model weights are kept in this repo.
 On the 33-second test recording: 6 candidate moments, 479 of 987 frames sent to the GPU, 595 GPU-seconds against
 1,913 for every frame with all players. Four of the six were confirmed as hits; one was a false alarm (no player
 within 1,388 pixels of the ball) and one is probably a real hit that the clip-level check did not confirm.
-The self-serve page does not use this path yet.
+The self-serve page's default mode uses this path.
 
 ## Self-serve web page
 
-`serve_app.py` puts the whole thing behind a web page: enter an access code, pick a video, choose the start and a
-length of up to 12 seconds, and wait. It shows progress, then the breakdown video and the shot table.
+`serve_app.py` puts the whole thing behind a web page: enter an access code, pick a video, and choose one of two modes.
 
-- **Two web functions.** `web` (CPU) serves `page.html`, stores the upload on the `groundies-data` Volume and reads
-  status and results back. `analyze` (GPU) is called by the page with the job id and runs everything, writing
-  progress to the Volume. Both use `restrict_modal_access=True`, which is why the page calls `analyze` itself
-  instead of `web` spawning it.
+- **Every hit** (default): up to 180 seconds of video. Uses the hits-first path above and returns a reel of the
+  hits, zoomed in on each hitter, plus one shot table for the whole video.
+- **One short stretch**: up to 12 seconds, every player in 3D on every frame.
+
+How it is built:
+
+- **Two web functions**, both with `restrict_modal_access=True`, so neither can call the other. `web` (CPU) serves
+  `page.html`, stores the upload, and does the CPU stages (`/api/plan`, `/api/finish`). `analyze` (GPU) does
+  `/run/{job}`. The page drives a job through its stages by watching the job's status file and calling the next stage.
+- **Stages can be restarted.** Each one skips what is already done, and a stage that has stopped reporting for three
+  minutes can be claimed again. Modal shuts a container down a few minutes after its last request, and a long call
+  stops counting once the caller's connection drops, so the page pings `/alive` on the GPU function while it works.
+  Close the page and the job pauses; reopen it and it resumes.
+- **A container never reloads the Volume under its own running job** (`_ACTIVE` in `serve_app.py`). Doing so pulled
+  the job folder out from under the work in testing.
 - **Access code.** Every request needs the value of `ACCESS_CODE` in the Modal Secret `groundies-access`.
   Set it in the Modal dashboard, never in this repo. The page itself is public; nothing behind it is.
+- **Errors.** The page gets a plain message. Tracebacks and tool output go to `error.txt` in the job folder on the Volume.
 - **Code location.** The functions read the pipeline's Python files and `page.html` from `/data/code` on the
-  Volume, so updating them is an upload to the Volume, not a redeploy.
-- **Config.** `/data/serve_config.json` holds `{"analyze_url": "<the analyze function's URL>"}`.
-- **Limits.** 12 seconds per job, 600 MB per upload, landscape video only, one analysis at a time.
-  The original upload is deleted when the job finishes; the trimmed clip and results stay on the Volume.
+  Volume, so updating them is an upload to the Volume. A freshly uploaded file can read back stale for a few
+  seconds, so check it before deploying, and restart the app so containers pick it up.
+- **Staging.** `GROUNDIES_STAGE=test modal deploy pipeline/serve_app.py` deploys a second copy with its own app
+  name, secret (`groundies-access-test`), code folder (`/data/code-test`), jobs folder and config file. Try changes
+  there first; the live app is untouched.
+- **Config.** `/data/serve_config.json` (or `-test`) holds `{"analyze_url": "<the analyze function's URL>"}`.
+- **Limits.** 600 MB per upload, landscape video only, one GPU job at a time. The original upload is deleted
+  once it has been trimmed; the trimmed clip and results stay on the Volume.
 
-Checked: every endpoint with and without the code; one full job through the deployed app (a 4-second, two-player
-clip: 211 seconds, video and shot file returned); a job surviving the caller disconnecting; and the page's whole
-flow in headless Chrome against a stand-in server. Not checked: the page against the live app in a real phone
-browser, a large phone upload, or normal-speed footage.
+Checked on the staging copy, by a script that plays the page's part:
+
+- Every endpoint refuses a missing code.
+- Whole-video mode on the 33-second test recording: all four labelled hits found, three false alarms dropped
+  before the costly GPU steps, 617 GPU-seconds, 21 minutes end to end (5 planning, 10 GPU, 2.5 finishing).
+  Speeds of 43 and 41 mph on the two flights that end in a tracked bounce.
+- A job whose GPU container was shut down mid-run, and one whose finishing stage crashed, both resumed and completed.
+- Clip mode on a 4-second, two-player clip: 216 seconds.
+- The page's whole flow, both modes, in headless Chrome against a stand-in server.
+
+Not checked: the page against the live app in a real phone browser, a large phone upload, normal-speed footage,
+or any video longer than 33 seconds. The last change (one hit per swing) was checked on saved clips, not by a full run.
+
+## Scoring hit detection
+
+`labels/` holds by-eye labels of real hits for test clips (the clips themselves are not in the repo), and
+`eval_hits.py labels/<name>.json <job>/ball.npz` scores hit candidates against them. On the one labelled clip the
+candidates cover 4 of 4 hits on three different ball tracks of it (two encodings locally, one from the server), with
+3 to 9 false alarms. The candidate rules were tuned on this same clip, so that is not yet evidence they generalise.
 
 ## Running it by hand
 

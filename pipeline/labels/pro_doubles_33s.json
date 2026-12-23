@@ -1,0 +1,19 @@
+{
+ "clip": "33-second screen recording of slow-motion professional doubles, cropped to 2346x1320 at 30 frames a second (not in this repo)",
+ "labelled_by": "Claude, by eye from close-up frames, December 23, 2026",
+ "hits": [
+  {"frame": 317, "note": "overhead smash, left side"},
+  {"frame": 500, "note": "two-handed drive, right side"},
+  {"frame": 708, "note": "volley, left side"},
+  {"frame": 860, "note": "drive, right side"}
+ ],
+ "not_hits": [
+  {"frame": 64, "note": "video player button and a spectator's sunglasses"},
+  {"frame": 85, "note": "tracker on a player's clothing, no ball"},
+  {"frame": 177, "note": "tracker on a player's body, no ball"},
+  {"frame": 530, "note": "ball in mid-flight, nobody near"},
+  {"frame": 977, "note": "phone control-centre overlay at the end of the recording"}
+ ],
+ "caveat": "Only moments that some run flagged were checked. A hit that every run missed (for example the lob before frame 317) would not be listed.",
+ "tolerance_frames": 6
+}

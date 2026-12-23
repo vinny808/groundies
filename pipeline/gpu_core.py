@@ -41,6 +41,17 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None):
         _M[dkey] = DefaultPredictor(cfg)
     det = _M[dkey]
     t0 = time.time()
+    if focus is not None:                       # quick look first: is anybody near the ball at the moment in question?
+        ff, fx, fy = focus
+        near = False
+        for i in sorted({int(np.clip(ff + d, 0, T - 1)) for d in (-3, 0, 3)}):
+            inst = det(frames[i])["instances"].to("cpu")
+            cl = inst.pred_classes.numpy(); sc = inst.scores.numpy(); bx = inst.pred_boxes.tensor.numpy()
+            for q in range(len(cl)):
+                if cl[q] == 0 and sc[q] > 0.6 and np.hypot(max(bx[q][0] - fx, 0, fx - bx[q][2]), max(bx[q][1] - fy, 0, fy - bx[q][3])) < 150 * sc_px:
+                    near = True
+        if not near:
+            raise RuntimeError("no player near the ball")
     people, rackets = [], []
     for fr in frames:
         inst = det(fr)["instances"].to("cpu")
@@ -101,6 +112,8 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None):
             return float(np.hypot(max(b[0] - fx, 0, fx - b[2]), max(b[1] - fy, 0, fy - b[3])))
         with_r = sorted(pool, key=lambda c: gap(c[1]))
         out["focus_gap_px"] = [round(gap(c[1])) for c in with_r[:max_players]]
+        if not with_r or gap(with_r[0][1]) > 150 * sc_px:      # nobody is near the ball: not a hit, skip the costly steps
+            raise RuntimeError("no player near the ball")
     players = [c[1] for c in with_r[:max_players]]
     P = len(players)
     players.sort(key=lambda tr: np.median([b[0] for b in tr["boxes"].values()]))   # left to right
