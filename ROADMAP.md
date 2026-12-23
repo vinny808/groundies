@@ -1,6 +1,6 @@
 # Groundies roadmap
 
-_Last updated December 23, 2026 (Claude's notes added). Review and plan for making Groundies the best pickleball analyzer. Update the status of each item here as work lands._
+_Last updated December 23, 2026 (Claude's notes added; competitor section rechecked and rewritten with sources). Review and plan for making Groundies the best pickleball analyzer. Update the status of each item here as work lands._
 
 Review of vinny808/groundies at main 2c41a7e (after PRs #7 to #10). Goal: make Groundies the best pickleball analyzer on the market.
 
@@ -22,16 +22,30 @@ Review of vinny808/groundies at main 2c41a7e (after PRs #7 to #10). Goal: make G
 
 ## Competitors
 
-| Product | What you get | Price / platform |
-| --- | --- | --- |
-| Groundies | 20 s mechanics, or a 12 s GPU clip with a shot table | Phone page free; GPU page behind a private access code |
-| PB Vision (pb.vision) | Full-game shot stats, six skill ratings, AI Coach, highlights. Claims 95%+ shot detection with good framing. Its own help pages say in/out calls aren't reliable | First game free; $99.99/yr Starter. iPhone, Android, web |
-| SwingVision (swing.vision) | Speed, depth, highlights, line calls on the right setup. Claims speed within 10% at 60 fps | Free tier; Plus $14.99 / Pro $24.99 / Max $39.99 monthly |
-| PlaySight | Club-camera stats, heatmaps, PSR rating. No AI analysis of your own uploaded video | Price on request |
-| Coach Pickle | Technique rating on drill clips, plus a chat coach | $49.99/yr |
-| Coach Dink | Full-game coaching report, no shot counts or speeds | $39.99/yr |
+_Checked December 23, 2026 on official sites and US App Store listings. Prices are US dollars. "Unknown" means no public price was found._
 
-Our edge: real 3D bodies and paddles, which no competitor shows.
+| Product | Price | What it analyses | Camera / platform |
+| --- | --- | --- | --- |
+| Groundies | Phone page free; GPU page behind a private access code | Phone page: 20 s body mechanics. GPU page: per-hit 3D body and paddle, shot table, ball speed | Phone page runs in the browser. GPU page takes uploaded clips |
+| PB Vision (pb.vision) | First game (up to 25 min) free. Starter $19.99/mo or $99.99/yr (100 min/mo or 1,200 min/yr). Premium $49.99/mo; $396/yr on the web, $399/yr on the App Store (400 min/mo or 4,800 min/yr, 4K 60 fps uploads, API). Minute packs $9.99 (60), $39.99 (300), $99.99 (1,200). AI coaching credits $9.99 (200), $39.99 (1,000) | Full-game shot-by-shot stats, six skill ratings, AI Coach, highlights, 3D shot chart of ball trajectories. Its scoring help says line calls are used "with less confidence" | Full game on a phone, whole court in frame, landscape, at least 5 ft high, stationary, 30 min or less. iPhone, Android, web |
+| SwingVision (swing.vision) | App Store: Plus $14.99/mo or $95.99/yr; Pro $24.99/mo or $179.99/yr; Max $39.99/mo or $299.99/yr. Website shows only Free (8 recording h/mo), Pro (30 h) and Max (60 h). Holiday sale to Dec 31: Pro 12 mo for $119.99 with a free Swing Stick, renewing at $179.99 | Shot speed, depth and heatmaps, shot-by-shot review, scoring and match stats, estimated rating, full-court line calls, trimmed highlights. Strategy insights and 4K on Max | iPhone/iPad records in the app (Swing Stick recommended, or Ground Mode with the phone propped up); Android imports filmed video |
+| Kitra (playkitra.com) | Unknown. Early-access waitlist; top 100 by referrals get a free match breakdown | One player's problem shot across a match: dead-time cutups, filtered reels, ball track and stats, best-practices audit, "Pro Ghost" reference overlay, and a "Holodeck 3D Explorer" (level 5). Its own notes say the 3D player figures are illustrations and heights are single-camera estimates (about ±10 in) | Any phone behind the baseline |
+| PlaySight | Price on request (clubs) | Club-camera match stats, stroke/serve/return/third-shot accuracy, heatmaps, AI coaching insights, PSR rating (beta), highlights, streaming. No AI analysis of your own uploaded video | Fixed AI cameras per court, or portable event systems |
+| Coach Pickle | App Store lists Monthly Dink $4.99, Monthly Drive $8.99, Monthly Lob $12.99, Drive Plan $49.99, plus Basic $4.99 and Pro $9.99 (period not shown). 7-day trial | AI video review of drills and matches with technique ratings, fixes and drills; chat coach; practice plans. Since Dec 2 it grades every shot in filmed pickleball | Phone on a fence or similar. iPhone, iPad, Android, web |
+| Coach Dink | Pro $4.99/week or $39.99/yr (yearly offer $24.99); yearly starts with a free trial | Coaching report on one game: overall score, shot selection, ready position, patience, serve/return depth, drills. Says itself it does not count every shot | Phone in a court corner about 5 ft up, all four corners in frame, up to 20 min. iPhone only |
+| Dinklix | Monthly $14.99; yearly membership listed at $49.99 in the App Store purchase list, but $69.99 in the listing text | Pose skeleton drawn on your clip, written form feedback, and a "3D shot" that turns one shot into a 3D body you can spin, with AR. Says it does not read paddle face angle | One shot filmed from the side, about 10 s. iPhone |
+| PickleVision: Pickleball Coach (OmnivexLabs) | App Store lists Pro $4.99/week, Pro Annual $49.99 (offer $29.99), Plus $9.99 and $99.99, Max $19.99 and $199.99 (Plus/Max periods not shown) | Uploaded clips scored on technique, positioning and decisions, with drills; AI coach; mentions AI body tracking | Uploaded match, drill or practice clip. iPhone, iPad |
+| PickleVision AI Pickleball (speed radar) | $2.99 one-time, no subscription | On-device real-time ball speed, trajectory trails, player tracking with overlays burned into the recording | Live camera view. iPhone |
+
+Sources: [PB Vision pricing](https://pb.vision/subscribe), [PB Vision plans and minute packs](https://help.pb.vision/articles/9743996-subscriptions-minutes-and-ai-coaching-credits), [PB Vision App Store](https://apps.apple.com/us/app/pb-vision/id6467020610), [PB Vision framing guide](https://help.pb.vision/articles/1108176-framing-and-court-alignment-guidelines), [PB Vision scoring help](https://help.pb.vision/articles/9614176-how-does-the-scoring-algorithm-work-and-what-should-i), [PB Vision terminology (3D shot chart)](https://help.pb.vision/articles/5987232-ultimate-terminology-and-definitions-guide), [SwingVision pricing](https://swing.vision/subscribe), [SwingVision App Store](https://apps.apple.com/us/app/swingvision-tennis-pickleball/id989461317), [Kitra](https://playkitra.com/), [Kitra review console](https://playkitra.com/review), [Kitra 3D preview and measurement notes](https://playkitra.com/preview), [PlaySight pickleball](https://playsight.com/our-sports/pickleball/), [Coach Pickle App Store](https://apps.apple.com/us/app/coach-pickle/id6761891829), [Coach Pickle site](https://coachpickle.ai/), [Coach Dink App Store](https://apps.apple.com/us/app/coach-dink-pickleball-ai/id6815895984), [Dinklix App Store](https://apps.apple.com/us/app/dinklix-pickleball-form/id6794711478), [PickleVision Coach App Store](https://apps.apple.com/us/app/picklevision-pickleball-coach/id6806878155), [PickleVision AI speed radar App Store](https://apps.apple.com/us/app/picklevision-ai-pickleball/id6786178393).
+
+Changes from the earlier table: PB Vision Starter $99.99/yr was right, and the $399 Premium and minute packs are confirmed (Premium is $396/yr on the web). SwingVision still sells a Pro tier on the App Store ($24.99/mo, $179.99/yr), so the earlier Plus / Pro / Max list was right; its website now presents Free, Pro and Max.
+
+### Where Groundies can win
+
+Most competitors measure the ball and the game: shot counts, speed, placement, line calls, ratings and highlights (PB Vision, SwingVision, PlaySight). The coaching apps (Coach Pickle, Coach Dink, PickleVision Coach) return written feedback and ratings. 3D is no longer unique. Kitra has a 3D explorer, but says its 3D player figures are illustrations. Dinklix turns a single shot into a 3D body, but says it does not read the paddle face. PB Vision's 3D is a chart of ball trajectories.
+
+The gap still open is the paddle at contact. Groundies' edge is a per-hit 3D body plus a paddle face fitted to the real paddle's outline, read at the contact frame found from the ball. That only counts if the face angle is trustworthy, and on wide shots it currently swings 20 degrees or more (see Claude's notes). So the win depends on the face-angle work and on a labelled test set that proves the angle is right.
 
 ## Top bugs and risks
 
@@ -48,7 +62,7 @@ Corrections and context for the review above. The review did not run the GPU pip
 
 - **Bug 1 is the phone page's paddle, not the GPU pipeline's.** The paddle that sits 14 to 15 cm off the hand is `paddle.js` on the phone page, which guesses the paddle from the hand. The GPU pipeline places the grip at the finger joints of the body mesh and fits the paddle to the real paddle's outline (SAM 2), so it has a different failure: the face angle, below.
 - **"No competitor shows 3D" is too strong.** Kitra (playkitra.com/review) lists a 3D explorer. The narrower claim that holds up so far: a paddle face fitted to the real paddle's outline, read at the contact frame found from the ball.
-- **Competitor prices need rechecking.** App Store listings seen on December 22 showed PB Vision selling minute packs ($9.99 to $99.99) and a $399 Premium tier, and SwingVision at Plus $14.99 and Max $39.99 a month with no Pro tier. Check before quoting the table.
+- **Competitor prices need rechecking.** _(Rechecked December 23, 2026; see Competitors above.)_ App Store listings seen on December 22 showed PB Vision selling minute packs ($9.99 to $99.99) and a $399 Premium tier, and SwingVision at Plus $14.99 and Max $39.99 a month with no Pro tier. Check before quoting the table.
 - **Ball and court findings above are from synthetic clips.** On real footage: a yellow ball was tracked in 358 of 360 frames of a wide broadcast rally, and tennis-trained WASB and TrackNetV2 models agreed with it on every frame they fired (107 and 96 of 135). Those models are not colour-keyed, so they are the first thing to try for other ball colours. Untested on anything but yellow.
 - **Face angle.** Believable on a close-up (9 degrees open on a low flat return, against 58 without the ball-direction rule). Not reliable on wide shots, where the paddle is about 40 pixels long and the reading swings 20 degrees or more around contact.
 - **Everything measured so far is from a few slow-motion clips of professional doubles.** No normal-speed footage, no amateur footage, no other courts.
