@@ -59,7 +59,7 @@ Suggested order, differing from the list below in two places: trustworthy face a
 
 1. Hits-first on the upload page. **In progress**: see `pipeline/serve_app.py` (whole-video mode).
 2. Trustworthy face angle, hidden when it is not: re-analyse a tight full-resolution crop around the hitter at contact.
-3. A small labelled test set from the owner's own footage, including known paddle angles held still for the camera.
+3. A small labelled test set from the owner's own footage, including known paddle angles held still for the camera. **Started**: `label.html` marks hits and paddle angles on a phone; `eval_labels.py` scores every labels file.
 4. Lock down the upload endpoint. **Started**: job status no longer carries a traceback; details stay in `error.txt` on the Volume.
 5. Any ball colour, then any court angle.
 6. Player identities through a rally.

@@ -24,6 +24,7 @@ three.js, the fonts, and the human mesh are bundled with the page.
 | File | What it does |
 | --- | --- |
 | `index.html` | Page layout and styles. |
+| `label.html`, `label.js`, `label-schema.js` | Phone labelling page for hits and known paddle angles. Video stays on the device. See [`docs/labelling.md`](docs/labelling.md). |
 | `app.js` | Page logic: decodes video frames, runs the tracker, playback, overlay drawing, joint table and chart. |
 | `analysis.js` | Pure functions, no DOM. Swing and stroke detection, metrics, tips, joint-angle series, and synthetic test clips. Runs in Node. |
 | `figure.js` | Skinned 3D human, paddle, court, and hand-path trail, drawn with the bundled three.js. The default look is a dark wireframe mannequin. |
@@ -34,7 +35,7 @@ three.js, the fonts, and the human mesh are bundled with the page.
 | `vendor/three.min.js` | three.js r128, MIT. |
 | `fonts/` | Barlow Condensed and Public Sans, SIL Open Font License 1.1. |
 | `mp/` | MediaPipe Pose (legacy `@mediapipe/pose` 0.5, Apache 2.0). The binary model files are stored as base64 text (`*.b64.txt`) and decoded by `app.js` at start-up. |
-| `tests/` | Node checks with pass/fail assertions: `node tests/analysis.test.js`, `node tests/joint-angles.test.js`, `node tests/paddle-court.test.js`, `node tests/paddle-pose.test.js`. `tests/paddle-pose.browser.html` checks the rendered 3D paddle. |
+| `tests/` | Node checks with pass/fail assertions: `node tests/analysis.test.js`, `node tests/joint-angles.test.js`, `node tests/paddle-court.test.js`, `node tests/paddle-pose.test.js`, `node tests/label-schema.test.js`. `python3 tests/eval_labels.test.py` checks hit and paddle scoring. `tests/paddle-pose.browser.html` checks the rendered 3D paddle. |
 | `experiments/` | Earlier club and paddle trackers. They were not reliable enough to ship; `paddle.js` replaces them. |
 | `tools/build_human_glb.py` | Rebuilds `models/human.glb` from the MakeHuman CC0 source files. Not needed to run the page. |
 
@@ -125,6 +126,10 @@ three.js, the fonts, and the human mesh are bundled with the page.
 - Do not commit videos or tracking data of real people.
 - Thresholds and target ranges in `analysis.js` are coaching rules of thumb, not validated
   values. Changes to them should be checked against real clips.
+
+## Labelling a test set
+
+Hit rules were tuned on one clip and scored on that same clip. To tell whether a later change helped, label your own footage on [`label.html`](label.html) (also at [vinny808.github.io/groundies/label.html](https://vinny808.github.io/groundies/label.html)). What to film, and how to add the JSON to the repo, is in [`docs/labelling.md`](docs/labelling.md). Score every labels file with `python pipeline/eval_labels.py`.
 
 ## GPU pipeline
 
