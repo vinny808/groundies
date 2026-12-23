@@ -280,7 +280,7 @@ function table(d, m) {
   const ev = d.events || []; if (!ev.length) return;
   const cell = t => { const td = document.createElement("td"); td.textContent = t; return td; };
   const tb = $("shots"); tb.textContent = "";
-  const hr = document.createElement("tr"); ["Time","Event","Who","Shot","Speed","Lands"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.appendChild(th); }); tb.appendChild(hr);
+  const hr = document.createElement("tr"); ["Time","Event","Who","Shot","Ball","Hand","Lands"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.appendChild(th); }); tb.appendChild(hr);
   let missing = 0;
   for (const e of ev) {
     const tr = document.createElement("tr");
@@ -290,6 +290,7 @@ function table(d, m) {
     tr.appendChild(cell(hit ? (e.hitter_side ? e.hitter_side[0].toUpperCase() + e.hitter_side.slice(1) + " side" : (e.player || "")) : ""));
     tr.appendChild(cell(hit ? [e.wing && !/unclear/.test(e.wing) ? e.wing : "", e.shot].filter(Boolean).join(" ") : (e.zone || "")));
     tr.appendChild(cell(e.speed_mph != null ? e.speed_mph + " mph" : ""));
+    tr.appendChild(cell(e.hand_speed_mph != null && e.hand_speed_is_real ? Math.round(e.hand_speed_mph) + " mph" : ""));
     tr.appendChild(cell(hit ? (e.lands_from_net_ft != null ? e.lands_from_net_ft + " ft past net" : "") : (e.from_net_ft != null ? e.from_net_ft + " ft from net" + (e.in_court === false ? " (out)" : "") : "")));
     tb.appendChild(tr);
   }

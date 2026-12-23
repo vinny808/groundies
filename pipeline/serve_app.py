@@ -308,7 +308,7 @@ def web():
                     wd = f"{d}/{w['dir']}"
                     if not os.path.exists(f"{wd}/breakdown.mp4"):
                         _write_status(job, step=f"Drawing hit {k + 1} of {len(hit_wins)}", pct=86 + int(11 * k / max(1, len(hit_wins))))
-                        subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"], capture_output=True, text=True, env=env, cwd="/tmp")
+                        subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]), capture_output=True, text=True, env=env, cwd="/tmp")
                     if time.time() - t0 > 900:
                         _write_status(job, state="gpu_done", step="Drawing hits")
                         return {"state": "gpu_done"}
@@ -444,7 +444,7 @@ def analyze():
         a = [sys.executable, f"{CODE_DIR}/shots.py", d, f"{d}/clip.mp4", "auto"] + ([] if prm["slowmo"] else ["30"])
         r1 = subprocess.run(a, capture_output=True, text=True, env=env, cwd="/tmp")
         _write_status(job, step="Drawing the breakdown video", pct=90)
-        r2 = subprocess.run([sys.executable, f"{CODE_DIR}/render.py", d, f"{d}/clip.mp4", f"{d}/breakdown.mp4"],
+        r2 = subprocess.run([sys.executable, f"{CODE_DIR}/render.py", d, f"{d}/clip.mp4", f"{d}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]),
                             capture_output=True, text=True, env=env, cwd="/tmp")
         if not os.path.exists(f"{d}/breakdown.mp4"):
             open(f"{d}/error.txt", "a").write((r2.stderr or "")[-3000:] + "\n")
