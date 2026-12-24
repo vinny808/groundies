@@ -111,12 +111,29 @@ files, and everything else on the Volume are left alone. After the upload it che
 
 **When it runs**
 
-- A push to `main` that changes `pipeline/**` deploys **production**.
-- **Actions → Deploy GPU pipeline to Modal → Run workflow** lets you pick **staging** or **production**.
-  Manual runs default to staging. Staging writes `/data/code-test` and refreshes `groundies-serve-test`.
-  Production writes `/data/code` and refreshes `groundies-serve`.
+- A push to `main` that changes `pipeline/**` runs the whole sequence below and ends with **production**.
+- **Actions → Deploy GPU pipeline to Modal → Run workflow** lets you stop after **staging** (the default) or
+  carry on to **production**.
 
-The workflow is not on `main` until this change is merged, so the first manual run is after merge.
+**What it does, in order**
+
+1. Runs the unit tests (`pipeline/test_mechanics.py`).
+2. Gives the staging app a fresh random access code (`groundies-access-test`). It is masked in the log and
+   replaced on the next run.
+3. Deploys to **staging**: writes `/data/code-test` and refreshes `groundies-serve-test`.
+4. **Smoke test** (`.github/scripts/smoke_test.py`): runs one real job on staging the way the page does. It
+   uploads a 4-second clip, starts each stage, waits for the result, and fails the run unless every endpoint
+   refuses a missing code, the job finishes, at least one hit is found, a real video comes back and the shot
+   table has the hit. Then it deletes the test job.
+5. Only if all of that passed, deploys to **production**: writes `/data/code` and refreshes `groundies-serve`.
+
+The smoke clip is `/_test/smoke.mp4` on the `groundies-data` Volume. It is not in this repo because it shows real
+people. Replace that file to change the test; it must be landscape, normal speed, and contain at least one hit.
+The smoke job costs a few cents of GPU time and adds about five minutes to a deploy.
+
+A manual run can tick **skip_smoke** to bypass step 4. That puts code on production that no job has run on, so
+keep it for emergencies.
+
 Until the two secrets exist, a run fails and does not touch Modal. After adding the secrets, re-run
 the failed workflow from the Actions tab, or start a manual staging run.
 
