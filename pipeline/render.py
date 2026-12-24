@@ -94,6 +94,10 @@ def prep():
                 if e2['event']=='hit' and int(e2['frame']) in cs: e2.update({k_:v_ for k_,v_ in cs[int(e2['frame'])].items() if k_.startswith(('hand_','peak_','swing_'))})
             json.dump(sj,open(f'{D}/shots.json','w'),indent=1)
         except Exception: pass
+    try:
+        import mechanics
+        mechanics.refresh_shots_json(D, FPS)
+    except Exception: pass
     hl=[]
     for h_,s_ in zip(hits,shots):
         m_=min(cs,key=lambda q:abs(q-h_['frame'])) if cs else None; e_=cs[m_] if m_ is not None and abs(m_-h_['frame'])<=3 else None

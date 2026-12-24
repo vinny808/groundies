@@ -1,6 +1,6 @@
 # Groundies GPU pipeline
 
-**Version 0.5.0** · Last updated 2026-12-23 (set in `version.py`, shown on the breakdown video and in `shots.json`)
+**Version 0.6.0** · Last updated 2026-12-23 (set in `version.py`, shown on the breakdown video and in `shots.json`)
 
 This folder is the rented-GPU route: it takes a short video of a pickleball point and produces 3D bodies,
 3D paddles, the ball's path, each hit and bounce, and a shot table with ball speed. It is separate from the
@@ -18,6 +18,7 @@ No videos, tracking data or model weights are kept in this repo.
 | Track the ball, find hits and bounces | `ball_track.py` | Any CPU |
 | Fit a 3D paddle to each outline | `shotlib.py` | Any CPU |
 | Court lines, camera, shot table, ball speed | `shots.py`, `speed.py`, `fitball.py` | Any CPU |
+| Per-hit stability, moving into the ball, contact zone | `mechanics.py` | Any CPU |
 | Draw the breakdown video | `render.py` | Any CPU |
 
 ## Hits first (whole videos, cheaply)
@@ -155,6 +156,10 @@ exists in the original Modal workspace.
   Its speed is split into forward (the way the chest faces, averaged over the clip), right and up. Per hit: hand speed at
   contact, peak speed, and the swing's length and travel in each direction, measured back to where the hand was nearly still.
   Speeds are real only when the true frame rate is known (`render.py ... <fps>`); for slow motion they are as played.
+- **Per-hit mechanics.** Around each contact, `mechanics.py` reads stability (feet, head, knees, COM inside the feet),
+  moving into the ball (COM speed toward the target, weight between the feet), and contact zone (in front of the front hip,
+  height, lateral offset). Each value has a plain label. Metrics that depend mainly on depth toward the camera are marked
+  low confidence. See `MECHANICS.md`.
 - **Ball.** Small moving yellow blobs, after cancelling camera movement, linked into a path. Stretches that ride
   on a player's wrist are dropped (they are the hand, not the ball).
 - **Hits and bounces.** Sharp changes in the ball's path. Next to a paddle it is a hit by that player; a
