@@ -128,6 +128,11 @@ the failed workflow from the Actions tab, or start a manual staging run.
 candidates cover 4 of 4 hits on three different ball tracks of it (two encodings locally, one from the server), with
 3 to 9 false alarms. The candidate rules were tuned on this same clip, so that is not yet evidence they generalise.
 
+`eval_hits.py` still takes one labels file and one or more `ball.npz` tracks. It now also prints recall, precision,
+and contact-frame error. `eval_labels.py` scores every file in `labels/`, reading matching output from
+`eval_runs/<name>/` (`ball.npz`, `shots.json`, `shots_from_picture.json`, `shot.npz`). Where a labels file has
+`paddle_angles`, it reports face-angle error in degrees. How to record and label clips: [`docs/labelling.md`](../docs/labelling.md).
+
 ## Running it by hand
 
 1. Put the clip on the `groundies-data` Modal Volume as `<folder>/clip.mp4`.
