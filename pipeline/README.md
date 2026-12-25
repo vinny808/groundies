@@ -1,6 +1,6 @@
 # Groundies GPU pipeline
 
-**Version 0.6.0** · Last updated 2026-12-23 (set in `version.py`, shown on the breakdown video and in `shots.json`)
+**Version 0.6.1** · Last updated 2026-12-24 (set in `version.py`, shown on the breakdown video and in `shots.json`)
 
 This folder is the rented-GPU route: it takes a short video of a pickleball point and produces 3D bodies,
 3D paddles, the ball's path, each hit and bounce, and a shot table with ball speed. It is separate from the
@@ -49,13 +49,14 @@ The self-serve page's default mode uses this path.
 
 How it is built:
 
-- **Two web functions**, both with `restrict_modal_access=True`, so neither can call the other. `web` (CPU) serves
+- **Two web functions**, both with `restrict_modal_access=True`, so neither can use Modal's API to call the other. `web` (CPU) serves
   `page.html`, stores the upload, and does the CPU stages (`/api/plan`, `/api/finish`). `analyze` (GPU) does
-  `/run/{job}`. The page drives a job through its stages by watching the job's status file and calling the next stage.
+  `/run/{job}`. Each stage starts the next one over HTTP when it finishes, so a job completes with the page closed. The page
+  watches the job's status file and asks for the next stage too; whichever request comes first gets it.
 - **Stages can be restarted.** Each one skips what is already done, and a stage that has stopped reporting for three
-  minutes can be claimed again. Modal shuts a container down a few minutes after its last request, and a long call
-  stops counting once the caller's connection drops, so the page pings `/alive` on the GPU function while it works.
-  Close the page and the job pauses; reopen it and it resumes.
+  minutes can be claimed again. Stages run in a background thread. Modal shuts a container down a few minutes after its
+  last request, so a working container calls its own address every 25 seconds, up to a time limit set per stage.
+  If a container is lost, the page's **Resume** button carries on from the last finished clip. Deleting a job stops it.
 - **A container never reloads the Volume under its own running job** (`_ACTIVE` in `serve_app.py`). Doing so pulled
   the job folder out from under the work in testing.
 - **Access code.** Every request needs the value of `ACCESS_CODE` in the Modal Secret `groundies-access`.

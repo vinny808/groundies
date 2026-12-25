@@ -89,7 +89,7 @@
     <div id="progStep" class="msg">Uploading</div>
     <div class="bar"><i id="progBar"></i></div>
     <div class="msg dim" id="progTime"></div>
-    <div class="msg dim">Keep this page open while it works. It keeps your screen awake where the phone allows. If you leave, the job pauses and picks up again when you come back, and the result is saved under Your videos.</div>
+    <div class="msg dim">Keep this page open until the upload is done. After that you can close it: the work carries on, and the result is saved under Your videos. Deleting the video there stops the work.</div>
   </div>
 
   <div class="card hidden" id="resCard">
@@ -151,7 +151,7 @@ async function library() {
                  : j.state === "error" ? "didn't finish" : working ? (j.quiet > 1800 ? "stopped part-way" : "in progress") : "";
       s.textContent = [when, what].filter(Boolean).join(" · ");
       t.appendChild(b); t.appendChild(s); row.appendChild(t);
-      if (j.state === "done" || (working && j.quiet <= 1800)) { const o = document.createElement("button"); o.className = "ghost"; o.textContent = j.state === "done" ? "Open" : "Resume"; o.onclick = () => { store.set("g_job", j.job); t0 = 0; asked = {}; watch(j.job); }; row.appendChild(o); }
+      if (j.state === "done" || working) { const o = document.createElement("button"); o.className = "ghost"; o.textContent = j.state === "done" ? "Open" : "Resume"; o.onclick = () => { store.set("g_job", j.job); t0 = 0; asked = {}; watch(j.job); }; row.appendChild(o); }
       const d = document.createElement("button"); d.className = "ghost"; d.textContent = "Delete";
       d.onclick = async () => { if (!confirm("Delete this analysis? This can't be undone.")) return; await fetch("api/delete/" + j.job, { method:"POST", headers:H() }); if (store.get("g_job") === j.job) store.del("g_job"); library(); };
       row.appendChild(d); box.appendChild(row);
@@ -213,7 +213,7 @@ $("go").onclick = async () => {
 
 function fail(m) { clearInterval(poll); poll = null; awake(false); library(); store.del("g_job"); $("progTitle").textContent = "Couldn't finish"; $("progStep").className = "msg bad"; $("progStep").textContent = m; $("progBar").style.width = "0"; show("progCard"); show("pickCard"); }
 
-// The job moves through stages; each stage is started by this page when the one before it has finished.
+// The job moves through stages. Each stage starts the next one itself; this page asks too, which also restarts a stalled job.
 function nudge(job, s) {
   const next = { hits: { uploaded:"api/plan/"+job, planned:ANALYZE_URL+"/run/"+job, gpu_done:"api/finish/"+job },
                  clip: { uploaded:ANALYZE_URL+"/run/"+job } }[s.mode || "clip"][s.state];
@@ -247,7 +247,7 @@ function watch(job) {
       if (s.state === "error") return fail(s.step || "Something went wrong.");
       if (s.state === "done") { clearInterval(poll); poll = null; awake(false); return done(job, s); }
       const quiet = Date.now()/1000 - s.updated;
-      if (["planning","gpu_running","finishing","running"].includes(s.state) && quiet > 1200) return fail("The analysis stopped responding. Try again.");
+      if (["planning","gpu_running","finishing","running"].includes(s.state) && Math.min(quiet, (Date.now() - t0)/1000) > 1200) return fail("The analysis stopped responding. Try again.");
       nudge(job, s);
     } catch(e) {}
   };

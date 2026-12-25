@@ -1,12 +1,15 @@
 """Groundies self-serve: a web page where you upload a video and get the breakdown back.
 
-Two web functions, both with restrict_modal_access=True, so neither can call the other. The page drives the job
-through its stages by calling each in turn and watching the job's status file:
+Two web functions, both with restrict_modal_access=True, so neither can use Modal's API to call the other. Each stage
+runs in the background, keeps its own container up, and starts the next stage over HTTP when it is done, so a job
+finishes with the page closed. The page watches the job's status file and also asks for the next stage; whichever
+request comes first gets it:
 
   web      CPU. Serves the page, stores the upload, and does the CPU work: finding every hit from the ball
            (/api/plan), then reading the shots, ball speed and drawing the reel (/api/finish).
   analyze  GPU. /run/{job} fits the 3D body and paddle, for the hitter around each hit (whole-video mode) or for
-           every player in every frame of one short stretch (clip mode). /alive keeps its container up while it works.
+           every player in every frame of one short stretch (clip mode). /alive keeps its container up while it works,
+           and /stop/{job} ends it early (used when a job is deleted).
 
 Every stage can be restarted: it skips what is already done, and a stage that has stopped reporting for three
 minutes may be claimed again. So a container that is shut down mid-job costs at most the hit it was working on.
@@ -45,7 +48,9 @@ CONFIG = f"/data/serve_config{SUF}.json"
 
 
 _ACTIVE = set()     # jobs this container is working on right now
+_STOP = set()       # jobs deleted while this container was working on them
 _LOCK = __import__("threading").Lock()
+_CLAIM = __import__("threading").Lock()     # the page and the server may ask for the same stage at the same moment
 
 
 def _reload():
@@ -77,6 +82,8 @@ def _read_status(job):
 
 def _write_status(job, **kw):
     import json, time
+    if job in _STOP:
+        return
     p = f"{JOBS}/{job}/status.json"
     with _LOCK:                                   # the heartbeat thread writes too
         cur = _read_status(job)
@@ -104,33 +111,92 @@ def _fail(job, e):
 def _claim(job, allowed, new_state, step):
     """Move a job into a working state unless something else is already working on it. Returns its params or None."""
     import json, time
-    _reload()
-    st = _read_status(job)
-    s = st.get("state")
-    stale = time.time() - st.get("updated", 0) > 180            # a working stage that stopped reporting can be restarted
-    if s in allowed or (s == new_state and stale):
-        _write_status(job, state=new_state, step=step)
-        return json.load(open(f"{JOBS}/{job}/params.json"))
-    return None
+    with _CLAIM:
+        _reload()
+        st = _read_status(job)
+        s = st.get("state")
+        stale = time.time() - st.get("updated", 0) > 180        # a working stage that stopped reporting can be restarted
+        if s in allowed or (s == new_state and stale):
+            prm = json.load(open(f"{JOBS}/{job}/params.json"))
+            _write_status(job, state=new_state, step=step)
+            _ACTIVE.add(job)                                    # from here on nothing may reload the Volume under it
+            return prm
+        return None
+
+
+def _urls():
+    """(web, analyze) addresses of this deployment. They differ only in the function's name."""
+    import json
+    try:
+        gpu = json.load(open(CONFIG)).get("analyze_url", "").rstrip("/")
+    except Exception:
+        gpu = ""
+    return gpu.replace("-analyze.", "-web."), gpu
+
+
+def _call(url, method="POST", timeout=170):
+    """Call one of this app's own web functions, the way the page does. Returns its JSON answer, or None."""
+    import json, urllib.request
+    try:
+        q = urllib.request.Request(url, method=method, headers={"X-Access-Code": os.environ.get("ACCESS_CODE", "").strip()},
+                                   data=b"" if method == "POST" else None)
+        with urllib.request.urlopen(q, timeout=timeout) as f:
+            return json.loads(f.read())
+    except Exception:
+        return None
+
+
+def _hand_on(job, url, waiting):
+    """Start the next stage. Ask again until the job has left the state it was waiting in; give up after ten tries,
+    in which case the job waits for the page's Resume button."""
+    import time
+    for _ in range(10):
+        r = _call(url)
+        if r and r.get("state") not in (None, waiting):
+            return
+        time.sleep(30)
+
+
+def _background(job, work, alive, limit, then=None):
+    """Run a claimed stage in a thread, so no request has to stay open for it. alive is this container's own address
+    (each beat calls it, which is what keeps Modal from shutting the container down) and then maps the state the
+    stage ends in to the next stage's address."""
+    import threading
+
+    def go():
+        try:
+            with _beat(job, alive, limit):
+                state = work()
+        except Exception as e:
+            _ACTIVE.discard(job)
+            _fail(job, e)
+            return
+        if then and state in then and job not in _STOP:
+            _hand_on(job, then[state], state)
+    threading.Thread(target=go, daemon=True).start()
 
 
 class _beat:
-    """While a long step runs, keep touching the status file so the page and other callers know it is alive,
-    and mark the job as being worked on in this container."""
-    def __init__(self, job):
-        self.job = job
+    """While a long step runs, keep touching the status file so the page and other callers know it is alive, call this
+    container's own address so Modal keeps it up, and mark the job as being worked on in this container.
+    Both stop after `limit` seconds, so a step that hangs cannot keep a paid container up for ever."""
+    def __init__(self, job, alive=None, limit=3600):
+        self.job, self.alive, self.limit = job, alive, limit
 
     def __enter__(self):
-        import threading
+        import threading, time
         _ACTIVE.add(self.job)
         self.stop = threading.Event()
+        began = time.time()
 
         def run():
-            while not self.stop.wait(25):
+            while not self.stop.wait(25) and time.time() - began < self.limit and self.job not in _STOP:
                 try:
                     _write_status(self.job)
                 except Exception:
                     pass
+                if self.alive:
+                    _call(*self.alive, timeout=20)
         self.t = threading.Thread(target=run, daemon=True)
         self.t.start()
         return self
@@ -251,14 +317,15 @@ def web():
         if prm is None:
             return {"state": _read_status(job).get("state")}
         d = f"{JOBS}/{job}"
-        try:
-            with _beat(job):
-                _write_status(job, pct=6, started=time.time())
-                W, H, T = _prepare_clip(d, prm)
-                sys.path.insert(0, CODE_DIR)
-                import importlib, hits_first
-                importlib.reload(hits_first)
-                p = hits_first.plan(f"{d}/clip.mp4", d, 1, progress=lambda m: _write_status(job, step=m, pct=12))
+        me, gpu = _urls()
+
+        def work():
+            _write_status(job, pct=6, started=time.time())
+            W, H, T = _prepare_clip(d, prm)
+            sys.path.insert(0, CODE_DIR)
+            import importlib, hits_first
+            importlib.reload(hits_first)
+            p = hits_first.plan(f"{d}/clip.mp4", d, 1, progress=lambda m: _write_status(job, step=m, pct=12))
             n = len(p["windows"])
             if n == 0:
                 json.dump(dict(events=[dict(frame=int(b), t=round(b / 30, 2), event="bounce") for b in p["bounces"]]), open(f"{d}/shots.json", "w"))
@@ -266,9 +333,9 @@ def web():
                               summary=dict(mode="hits", hits=0, candidates=0, frames=T, gpu_seconds=0, no_video=True))
             else:
                 _write_status(job, state="planned", step=f"Found {n} likely hits", pct=25, candidates=n, frames=T)
-            return {"state": _read_status(job).get("state")}
-        except Exception as e:
-            return _fail(job, e)
+            return _read_status(job).get("state")
+        _background(job, work, (f"{me}/api/check",), 3600, {"planned": f"{gpu}/run/{job}"})
+        return {"state": "planning"}
 
     @api.post("/api/finish/{job}")
     def finish(job: str, x_access_code: str = Header(None)):
@@ -278,42 +345,35 @@ def web():
         if prm is None:
             return {"state": _read_status(job).get("state")}
         d = f"{JOBS}/{job}"
-        t0 = time.time()
         env = dict(os.environ, PYTHONPATH=CODE_DIR)
-        try:
+
+        def work():
             p = json.load(open(f"{d}/plan.json"))
             wins = [w for w in p["windows"] if os.path.exists(f"{d}/{w['dir']}/shot.npz")]
-            with _beat(job):
-                for k, w in enumerate(wins):
-                    wd = f"{d}/{w['dir']}"
-                    if not os.path.exists(f"{wd}/shots.json"):
-                        _write_status(job, step=f"Reading shot {k + 1} of {len(wins)}", pct=75 + int(8 * k / max(1, len(wins))))
-                        subprocess.run([sys.executable, f"{CODE_DIR}/shots.py", wd, f"{wd}/clip.mp4", "auto"], capture_output=True, text=True, env=env, cwd="/tmp")
-                    if time.time() - t0 > 900:
-                        _write_status(job, state="gpu_done", step="Reading shots")     # hand back; the page asks again and work resumes
-                        return {"state": "gpu_done"}
-                if not os.path.exists(f"{d}/flights.done"):
-                    _write_status(job, step="Working out ball speed", pct=84)
-                    a = [sys.executable, f"{CODE_DIR}/hits_first.py", "flights", d, f"{d}/clip.mp4"] + ([] if prm["slowmo"] else ["30"])
-                    subprocess.run(a, capture_output=True, text=True, env=env, cwd="/tmp")
-                    open(f"{d}/flights.done", "w").write("1")
-                hit_wins = []
-                for w in wins:
-                    try:
-                        if any(e["event"] == "hit" for e in json.load(open(f"{d}/{w['dir']}/shots.json")).get("events", [])):
-                            hit_wins.append(w)
-                    except Exception:
-                        pass
-                for k, w in enumerate(hit_wins):
-                    wd = f"{d}/{w['dir']}"
-                    if not os.path.exists(f"{wd}/breakdown.mp4"):
-                        _write_status(job, step=f"Drawing hit {k + 1} of {len(hit_wins)}", pct=86 + int(11 * k / max(1, len(hit_wins))))
-                        subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]), capture_output=True, text=True, env=env, cwd="/tmp")
-                    if time.time() - t0 > 900:
-                        _write_status(job, state="gpu_done", step="Drawing hits")
-                        return {"state": "gpu_done"}
-                _write_status(job, step="Joining the reel", pct=98)
-                subprocess.run([sys.executable, f"{CODE_DIR}/hits_first.py", "merge", d], capture_output=True, text=True, env=env, cwd="/tmp")
+            for k, w in enumerate(wins):
+                wd = f"{d}/{w['dir']}"
+                if not os.path.exists(f"{wd}/shots.json"):
+                    _write_status(job, step=f"Reading shot {k + 1} of {len(wins)}", pct=75 + int(8 * k / max(1, len(wins))))
+                    subprocess.run([sys.executable, f"{CODE_DIR}/shots.py", wd, f"{wd}/clip.mp4", "auto"], capture_output=True, text=True, env=env, cwd="/tmp")
+            if not os.path.exists(f"{d}/flights.done"):
+                _write_status(job, step="Working out ball speed", pct=84)
+                a = [sys.executable, f"{CODE_DIR}/hits_first.py", "flights", d, f"{d}/clip.mp4"] + ([] if prm["slowmo"] else ["30"])
+                subprocess.run(a, capture_output=True, text=True, env=env, cwd="/tmp")
+                open(f"{d}/flights.done", "w").write("1")
+            hit_wins = []
+            for w in wins:
+                try:
+                    if any(e["event"] == "hit" for e in json.load(open(f"{d}/{w['dir']}/shots.json")).get("events", [])):
+                        hit_wins.append(w)
+                except Exception:
+                    pass
+            for k, w in enumerate(hit_wins):
+                wd = f"{d}/{w['dir']}"
+                if not os.path.exists(f"{wd}/breakdown.mp4"):
+                    _write_status(job, step=f"Drawing hit {k + 1} of {len(hit_wins)}", pct=86 + int(11 * k / max(1, len(hit_wins))))
+                    subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]), capture_output=True, text=True, env=env, cwd="/tmp")
+            _write_status(job, step="Joining the reel", pct=98)
+            subprocess.run([sys.executable, f"{CODE_DIR}/hits_first.py", "merge", d], capture_output=True, text=True, env=env, cwd="/tmp")
             has_video = os.path.exists(f"{d}/reel.mp4")
             if has_video:
                 os.replace(f"{d}/reel.mp4", f"{d}/breakdown.mp4")
@@ -321,9 +381,9 @@ def web():
             _write_status(job, state="done", step="Done", pct=100, finished=time.time(),
                           summary=dict(mode="hits", hits=len(hit_wins), candidates=len(p["windows"]), frames=p["video_frames"],
                                        gpu_frames=p["gpu_frames"], gpu_seconds=st.get("gpu_seconds"), no_video=not has_video))
-            return {"state": "done"}
-        except Exception as e:
-            return _fail(job, e)
+            return "done"
+        _background(job, work, (f"{_urls()[0]}/api/check",), 7200)
+        return {"state": "finishing"}
 
     @api.get("/api/jobs")
     def jobs(x_access_code: str = Header(None)):
@@ -351,6 +411,8 @@ def web():
         need(job, x_access_code)
         if job in _ACTIVE:
             raise HTTPException(409, "Still working on that one")
+        if _read_status(job).get("state") in ("gpu_running", "running") and time.time() - _read_status(job).get("updated", 0) < 180:
+            _call(f"{_urls()[1]}/stop/{job}", timeout=60)              # the GPU would otherwise carry on without it
         import shutil
         shutil.rmtree(f"{JOBS}/{job}", ignore_errors=True)
         data.commit()
@@ -380,13 +442,14 @@ def web():
     return api
 
 
-@app.function(image=gpu_image, gpu=["A10G", "L4", "L40S"], cpu=4, memory=16384,
+@app.function(image=gpu_image, gpu=["A10G", "L4", "L40S"], cpu=4,
+              memory=32768,      # one long rally is one clip: 30 seconds of it is estimated to need about 25 GB
               volumes={"/models": models, "/data": data}, secrets=[access, stage], timeout=3000,
               max_containers=1, scaledown_window=180, restrict_modal_access=True)
 @modal.concurrent(max_inputs=8)
 @modal.asgi_app()
 def analyze():
-    import json, subprocess, sys, time
+    import json, shutil, subprocess, sys, time
     from fastapi import FastAPI, Header, HTTPException
     from fastapi.middleware.cors import CORSMiddleware
 
@@ -395,9 +458,8 @@ def analyze():
 
     @api.get("/alive")
     def alive(x_access_code: str = Header(None)):
-        """The page calls this every few seconds while the GPU is working. Modal shuts a container down a few minutes
-        after its last request, and the long /run call stops counting once the caller's connection drops, so these
-        small calls are what keep the work going. Close the page and the job pauses; reopen it and it resumes."""
+        """Modal shuts a container down a few minutes after its last request, and the work here runs in the background,
+        so these small calls are what keep it going. The container makes them itself (see _beat), and so does the page."""
         if not _check(x_access_code):
             raise HTTPException(401, "Wrong access code")
         return {"ok": True}
@@ -410,7 +472,6 @@ def analyze():
 
     def run_hits(job, d):
         """Whole-video mode, stage 2: 3D body and paddle for the hitter in each clip. Resumable."""
-        began = time.time()
         p = json.load(open(f"{d}/plan.json"))
         n = len(p["windows"])
         g = core()
@@ -418,9 +479,8 @@ def analyze():
             wd = f"{d}/{w['dir']}"
             if os.path.exists(f"{wd}/shot.npz") or os.path.exists(f"{wd}/skip.txt"):
                 continue
-            if time.time() - began > 2400:
-                _write_status(job, state="planned", step=f"Analysed {k} of {n}")       # hand back; the page asks again
-                return {"state": "planned"}
+            if job in _STOP:
+                break
             _write_status(job, step=f"Analysing hit {k + 1} of {n}", pct=25 + int(50 * k / n))
             t1 = time.time()
             try:
@@ -429,8 +489,12 @@ def analyze():
             except Exception as e:
                 open(f"{wd}/skip.txt", "w").write(str(e)[:300])            # usually: no player near the ball, so not a hit
             _write_status(job, gpu_seconds=round(_read_status(job).get("gpu_seconds", 0) + time.time() - t1))
+        if job in _STOP:                                       # deleted while it ran: leave nothing behind
+            shutil.rmtree(d, ignore_errors=True)
+            data.commit()
+            return None
         _write_status(job, state="gpu_done", step="Reading each shot", pct=75)
-        return {"state": "gpu_done"}
+        return "gpu_done"
 
     def run_clip(job, d, prm):
         """Clip mode: one short stretch, every player, every frame, then shots and video in the same call."""
@@ -454,7 +518,16 @@ def analyze():
         _write_status(job, state="done", step="Done", pct=100, finished=time.time(),
                       summary=dict(mode="clip", players=res.get("players"), frames=res.get("frames"), size=[W, H],
                                    shots_ok=r1.returncode == 0, gpu_seconds=round(time.time() - t0)))
-        return {"state": "done"}
+        return "done"
+
+    @api.post("/stop/{job}")
+    def stop(job: str, x_access_code: str = Header(None)):
+        """Called when a job is deleted: stop keeping this container up for it, and stop after the clip it is on."""
+        if not _check(x_access_code):
+            raise HTTPException(401, "Wrong access code")
+        if job in _ACTIVE:
+            _STOP.add(job)
+        return {"ok": True}
 
     @api.post("/run/{job}")
     def run(job: str, x_access_code: str = Header(None)):
@@ -466,20 +539,20 @@ def analyze():
         d = f"{JOBS}/{job}"
         if not os.path.exists(f"{d}/params.json"):
             raise HTTPException(404, "No such job")
-        mode = json.load(open(f"{d}/params.json")).get("mode", "clip")
-        try:
-            if mode == "hits":
-                prm = _claim(job, ("planned",), "gpu_running", "Starting the GPU")
-                if prm is None:
-                    return {"state": _read_status(job).get("state")}
-                with _beat(job):
-                    return run_hits(job, d)
-            prm = _claim(job, ("uploaded",), "running", "Starting the GPU")
-            if prm is None:
-                return {"state": _read_status(job).get("state")}
-            with _beat(job):
-                return run_clip(job, d, prm)
-        except Exception as e:
-            return _fail(job, e)
+        hits = json.load(open(f"{d}/params.json")).get("mode", "clip") == "hits"
+        working = "gpu_running" if hits else "running"
+        prm = _claim(job, ("planned" if hits else "uploaded",), working, "Starting the GPU")
+        if prm is None:
+            return {"state": _read_status(job).get("state")}
+        web_url, me = _urls()
+        limit = 2700
+        if hits:                                               # about 1 GPU-second a frame has been measured; three times that is a hang
+            try:
+                limit = 900 + 3 * json.load(open(f"{d}/plan.json"))["gpu_frames"]
+            except Exception:
+                pass
+        _background(job, (lambda: run_hits(job, d)) if hits else (lambda: run_clip(job, d, prm)), (f"{me}/alive", "GET"), limit,
+                    {"gpu_done": f"{web_url}/api/finish/{job}"})
+        return {"state": working}
 
     return api
