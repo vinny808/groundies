@@ -73,6 +73,7 @@ def prep():
     if os.path.exists(f'{D}/shots.json'):
         try: cs={int(e_['frame']):e_ for e_ in json.load(open(f'{D}/shots.json')).get('events',[]) if e_['event']=='hit'}
         except Exception: cs={}
+    FACE={}
     MPH=2.237; hand_out=dict(real_frames_per_second=FPS,note=None if FPS else 'frame rate not known: speeds are as played in this video, not real speeds',players=[],hits=[])
     for p in range(P):
         if pad[p]: hand_out['players'].append(dict(player=NAMES[p],peak_hand_speed_mph=round(float(pad[p]['hspeed'].max())*MPH,1)))
@@ -86,12 +87,14 @@ def prep():
                   swing_forward_cm=round(float(dlt@pad[p]['hfwd'])*100),swing_right_cm=round(float(dlt@pad[p]['hrgt'])*100),swing_up_cm=round(float(dlt[1])*100),swing_frames=int(fh-st),
                   swing_time_s=round((fh-st)/FPS,2) if FPS else None,hand_speed_is_real=bool(FPS))
         hand_out['hits'].append(hrec); e_.update({k_:v_ for k_,v_ in hrec.items() if k_!='frame'})
+        near=[h_ for h_ in hits if h_['player']==p and abs(h_['frame']-fh)<=3]; dv_=(np.array(near[0]['v_after'])-np.array(near[0]['v_before'])) if near else None
+        fr=SL.face_reading(fits[p],Mw[1],int(fh),FPS,dv_); FACE[int(fh)]=fr; e_.update(fr)
     json.dump(hand_out,open(f'{D}/hand.json','w'),indent=1); print('hand',json.dumps(hand_out['players']),json.dumps(hand_out['hits']))
     if cs and os.path.exists(f'{D}/shots.json'):
         try:
             sj=json.load(open(f'{D}/shots.json'))
             for e2 in sj.get('events',[]):
-                if e2['event']=='hit' and int(e2['frame']) in cs: e2.update({k_:v_ for k_,v_ in cs[int(e2['frame'])].items() if k_.startswith(('hand_','peak_','swing_'))})
+                if e2['event']=='hit' and int(e2['frame']) in cs: e2.update({k_:v_ for k_,v_ in cs[int(e2['frame'])].items() if k_.startswith(('hand_','peak_','swing_','face_'))})
             json.dump(sj,open(f'{D}/shots.json','w'),indent=1)
         except Exception: pass
     try:
@@ -102,7 +105,8 @@ def prep():
     for h_,s_ in zip(hits,shots):
         m_=min(cs,key=lambda q:abs(q-h_['frame'])) if cs else None; e_=cs[m_] if m_ is not None and abs(m_-h_['frame'])<=3 else None
         hl.append(f"{e_['shot']}, {e_['speed_mph']} mph" if e_ and 'speed_mph' in e_ else s_['label'])
-    np.savez('/tmp/game_scene.npz',fps=np.array(FPS or 0.0),hlab=np.array(hl+['']),bnc=np.array([b_['frame'] for b_ in evs if b_['kind']=='bounce'],int),crop=crop,gc=gc,ballS=Sb,Cm=np.array(Cm),hits=hf,faces=faces,WH=np.array([W,H]),focal=f,centre=centre,P=P,dist=dist,
+    ft=[SL.face_reading(fits[h_['player']],Mw[1],int(h_['frame']),FPS,np.array(h_['v_after'])-np.array(h_['v_before']))['face_text'] if fits[h_['player']] is not None else 'paddle not found' for h_ in hits]
+    np.savez('/tmp/game_scene.npz',fps=np.array(FPS or 0.0),hlab=np.array(hl+['']),ftxt=np.array(ft+['']),bnc=np.array([b_['frame'] for b_ in evs if b_['kind']=='bounce'],int),crop=crop,gc=gc,ballS=Sb,Cm=np.array(Cm),hits=hf,faces=faces,WH=np.array([W,H]),focal=f,centre=centre,P=P,dist=dist,
              **{f'{k}{p}':pad[p][k] for p in range(P) if pad[p] for k in pad[p]},has=np.array([pad[p] is not None for p in range(P)]))
     np.save('/tmp/gs_V.npy',V.astype(np.float32)); np.save('/tmp/gs_Vw.npy',Vw.astype(np.float32)); np.save('/tmp/gs_masks.npy',masks)
     cap=cv2.VideoCapture(CLIP); os.makedirs('/tmp/gfr',exist_ok=True)
@@ -180,7 +184,8 @@ def draw(i):
             a=float(S[f'pitch{p}'][i]); sp=float(S[f'speed{p}'][i])*2.237
             sp=sp*(float(S['fps'])/30.0 if real else 1.0); near_hit=any(hp_==p and abs(i-hf_)<=4 for hf_,hp_ in S['hits'])
             # open or closed is only settled at a hit, where the ball shows which way the face pointed; elsewhere give the tilt alone
-            face=f"paddle face {abs(a):.0f} deg {'open' if a>=0 else 'closed'}" if near_hit else f"paddle face tilted {abs(a):.0f} deg from upright"
+            nh_=[k_ for k_,(hf_,hp_) in enumerate(S['hits']) if hp_==p and abs(i-hf_)<=4]
+            face="paddle "+str(S['ftxt'][nh_[0]]) if nh_ else f"paddle face tilted {abs(a):.0f} deg from upright"
             txt=f"{NAMES[p]}: {face}, tip {sp:.0f} mph"+('' if real else ' in this video')+('' if S[f'measured{p}'][i] else ' (paddle not seen)')
         else: txt=f"{NAMES[p]}: paddle not found"
         cv2.putText(bar,txt,(40,y),cv2.FONT_HERSHEY_SIMPLEX,0.6,(235,235,235),2,cv2.LINE_AA)
@@ -192,7 +197,7 @@ def draw(i):
     if len(S['hits']):
         y=34+2*P*34
         if past:
-            hfm,hp=past[-1]; a=float(S[f'pitch{hp}'][hfm]); cv2.putText(bar,f"HIT {len(past)}/{len(S['hits'])} {NAMES[hp]}: {S['hlab'][len(past)-1]}, face {abs(a):.0f} deg {'open' if a>=0 else 'closed'}",(12,y),cv2.FONT_HERSHEY_SIMPLEX,0.62,(90,200,255),2,cv2.LINE_AA)
+            hfm,hp=past[-1]; a=float(S[f'pitch{hp}'][hfm]); cv2.putText(bar,f"HIT {len(past)}/{len(S['hits'])} {NAMES[hp]}: {S['hlab'][len(past)-1]}, {S['ftxt'][len(past)-1]}",(12,y),cv2.FONT_HERSHEY_SIMPLEX,0.62,(90,200,255),2,cv2.LINE_AA)
         else: cv2.putText(bar,'Ball tracked (white). Contact not reached yet',(12,y),cv2.FONT_HERSHEY_SIMPLEX,0.6,(170,170,170),2,cv2.LINE_AA)
     row3=np.hstack(panels); stamp=f"Groundies v{VERSION}  updated {UPDATED}"; (tw_,th_),_=cv2.getTextSize(stamp,cv2.FONT_HERSHEY_SIMPLEX,0.45,1)
     cv2.putText(row3,stamp,(row3.shape[1]-tw_-10,row3.shape[0]-10),cv2.FONT_HERSHEY_SIMPLEX,0.45,(150,150,150),1,cv2.LINE_AA)

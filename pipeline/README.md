@@ -73,7 +73,7 @@ How it is built:
 - **Library.** `/api/jobs` lists every analysis kept on the Volume and `/api/delete/{job}` removes one. The page shows them
   under "Your videos", saves a result through the phone's share sheet, shows upload progress, and asks the browser to
   keep the screen awake while a job runs.
-- **Limits.** 600 MB per upload, landscape video only, one GPU job at a time. The original upload is deleted
+- **Limits.** 600 MB per upload, landscape video only, one job at a time; a whole-video job spreads its hits over up to six GPUs (`EXTRA_GPUS` in `serve_app.py`). The original upload is deleted
   once it has been trimmed; the trimmed clip and results stay on the Volume.
 
 Checked on the staging copy, by a script that plays the page's part:
@@ -153,6 +153,15 @@ exists in the original Modal workspace.
 - **3D paddle.** The grip is placed at the finger joints of the paddle hand. The tip comes from the outline's far
   end, and the face turn from how wide the outline looks compared with a real paddle (20 cm). That leaves an
   open-or-closed ambiguity, settled by smoothness over time and, near a hit, by the direction the ball was pushed.
+- **Face angle at a hit** (`shotlib.face_reading`, checks in `test_face.py`). Neutral is the face standing straight up and
+  down; open means the face that struck the ball tilts up to the sky, closed means down to the ground. Two things the
+  picture leaves open are each settled or the reading is withheld. *Which face struck the ball*: the one leading the
+  swing (paddle hand's motion, ignored below 1.5 m/s) and the one the ball left from; not always the one towards the
+  camera, which is what versions before 0.7.0 assumed. If hand and ball disagree, no reading. *Which way the face is
+  turned*: the outline fits two turns equally, so both are worked out. If they are within 20 degrees the reading is
+  `good`; if the hand's pose or the ball settles it, `good` (both) or `likely` (one, shown as "about"); if both say the
+  same word but differ, `range`; otherwise `unsure` and no number is shown. Not yet checked against a paddle held at a
+  known angle.
 - **Paddle-hand path.** The centre of the paddle hand from the body model, lightly smoothed, in floor coordinates.
   Its speed is split into forward (the way the chest faces, averaged over the clip), right and up. Per hit: hand speed at
   contact, peak speed, and the swing's length and travel in each direction, measured back to where the hand was nearly still.
