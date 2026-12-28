@@ -44,6 +44,7 @@ stage = modal.Secret.from_dict({"GROUNDIES_STAGE": STAGE})
 
 CLIP_MAX_SECONDS = 12.0       # one short stretch, every player, every frame
 EXTRA_GPUS = 5                # whole-video mode: hits are analysed on this many more GPUs at once, on top of the first
+SIDE_BY_SIDE = 4              # finishing: this many shots are read, and this many hits drawn, at once
 WHOLE_MAX_SECONDS = 180.0     # whole video, hitter only around each hit
 MAX_UPLOAD_MB = 600
 CODE_DIR = "/data/code" + SUF
@@ -342,7 +343,7 @@ def _prepare_clip(d, prm):
     return W, H, T
 
 
-@app.function(image=web_image, volumes={"/data": data}, secrets=[access, stage], timeout=1800, cpu=4, memory=8192,
+@app.function(image=web_image, volumes={"/data": data}, secrets=[access, stage], timeout=1800, cpu=8, memory=16384,
               max_containers=2, scaledown_window=900, restrict_modal_access=True)      # stays up 15 minutes after the last
 #                                                  request, so a CPU stage finishes even if the phone goes to sleep
 @modal.concurrent(max_inputs=20)
@@ -456,11 +457,16 @@ def web():
         def work():
             p = json.load(open(f"{d}/plan.json"))
             wins = [w for w in p["windows"] if os.path.exists(f"{d}/{w['dir']}/shot.npz")]
-            for k, w in enumerate(wins):
+            from concurrent.futures import ThreadPoolExecutor
+            import shutil
+
+            def read(w):
                 wd = f"{d}/{w['dir']}"
                 if not os.path.exists(f"{wd}/shots.json"):
-                    _write_status(job, step=f"Reading shot {k + 1} of {len(wins)}", pct=75 + int(8 * k / max(1, len(wins))))
                     subprocess.run([sys.executable, f"{CODE_DIR}/shots.py", wd, f"{wd}/clip.mp4", "auto"], capture_output=True, text=True, env=env, cwd="/tmp")
+            _write_status(job, step=f"Reading {len(wins)} shots", pct=76)
+            with ThreadPoolExecutor(SIDE_BY_SIDE) as ex:       # each is its own process; they share nothing but the CPU
+                list(ex.map(read, wins))
             if not os.path.exists(f"{d}/flights.done"):
                 _write_status(job, step="Working out ball speed", pct=84)
                 a = [sys.executable, f"{CODE_DIR}/hits_first.py", "flights", d, f"{d}/clip.mp4"] + ([] if prm["slowmo"] else ["30"])
@@ -473,11 +479,20 @@ def web():
                         hit_wins.append(w)
                 except Exception:
                     pass
-            for k, w in enumerate(hit_wins):
+            drawn = [0]
+
+            def draw(w):
                 wd = f"{d}/{w['dir']}"
                 if not os.path.exists(f"{wd}/breakdown.mp4"):
-                    _write_status(job, step=f"Drawing hit {k + 1} of {len(hit_wins)}", pct=86 + int(11 * k / max(1, len(hit_wins))))
-                    subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]), capture_output=True, text=True, env=env, cwd="/tmp")
+                    scratch = f"/tmp/draw_{job}_{w['dir']}"    # the renderer's scratch files, kept apart from the other renders
+                    subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]),
+                                   capture_output=True, text=True, env=dict(env, GROUNDIES_TMP=scratch), cwd="/tmp")
+                    shutil.rmtree(scratch, ignore_errors=True)
+                drawn[0] += 1
+                _write_status(job, step=f"Drawn {drawn[0]} of {len(hit_wins)} hits", pct=86 + int(11 * drawn[0] / max(1, len(hit_wins))))
+            _write_status(job, step=f"Drawing {len(hit_wins)} hits", pct=86)
+            with ThreadPoolExecutor(SIDE_BY_SIDE) as ex:
+                list(ex.map(draw, hit_wins))
             _write_status(job, step="Joining the reel", pct=98)
             subprocess.run([sys.executable, f"{CODE_DIR}/hits_first.py", "merge", d], capture_output=True, text=True, env=env, cwd="/tmp")
             has_video = os.path.exists(f"{d}/reel.mp4")

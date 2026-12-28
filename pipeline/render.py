@@ -1,6 +1,7 @@
 import sys, os, json, time, subprocess, numpy as np, cv2
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import shotlib as SL, ball_track as BT; from version import VERSION, UPDATED
 from multiprocessing import Pool
+TMP=os.environ.get('GROUNDIES_TMP','/tmp'); os.makedirs(TMP,exist_ok=True)     # scratch folder: its own per run, so several renders can go at once
 D=sys.argv[1] if len(sys.argv)>1 else '.'; CLIP=sys.argv[2] if len(sys.argv)>2 else f'{D}/clip.mp4'; OUT=sys.argv[3] if len(sys.argv)>3 else f'{D}/breakdown.mp4'; FPS=float(sys.argv[4]) if len(sys.argv)>4 else None; S={}; HANDC=(255,120,255)   # FPS: real frames a second, if known (normal-speed video); without it, speeds are 'in this video'
 NAMES=['Blue','Orange','Green','Pink']
 def prep():
@@ -113,19 +114,19 @@ def prep():
     for h_ in hits:
         m_=[q for q,(p_,_) in FACE.items() if p_==h_['player'] and abs(q-h_['frame'])<=3]
         ft.append(FACE[min(m_,key=lambda q:abs(q-h_['frame']))][1]['face_text'] if m_ else face_at(h_['player'],h_['frame'],np.array(h_['v_after'])-np.array(h_['v_before']))['face_text'] if fits[h_['player']] is not None else 'paddle not found')
-    np.savez('/tmp/game_scene.npz',fps=np.array(FPS or 0.0),hlab=np.array(hl+['']),ftxt=np.array(ft+['']),bnc=np.array([b_['frame'] for b_ in evs if b_['kind']=='bounce'],int),crop=crop,gc=gc,ballS=Sb,Cm=np.array(Cm),hits=hf,faces=faces,WH=np.array([W,H]),focal=f,centre=centre,P=P,dist=dist,
+    np.savez(TMP+'/game_scene.npz',fps=np.array(FPS or 0.0),hlab=np.array(hl+['']),ftxt=np.array(ft+['']),bnc=np.array([b_['frame'] for b_ in evs if b_['kind']=='bounce'],int),crop=crop,gc=gc,ballS=Sb,Cm=np.array(Cm),hits=hf,faces=faces,WH=np.array([W,H]),focal=f,centre=centre,P=P,dist=dist,
              **{f'{k}{p}':pad[p][k] for p in range(P) if pad[p] for k in pad[p]},has=np.array([pad[p] is not None for p in range(P)]))
-    np.save('/tmp/gs_V.npy',V.astype(np.float32)); np.save('/tmp/gs_Vw.npy',Vw.astype(np.float32)); np.save('/tmp/gs_masks.npy',masks)
-    cap=cv2.VideoCapture(CLIP); os.makedirs('/tmp/gfr',exist_ok=True)
+    np.save(TMP+'/gs_V.npy',V.astype(np.float32)); np.save(TMP+'/gs_Vw.npy',Vw.astype(np.float32)); np.save(TMP+'/gs_masks.npy',masks)
+    cap=cv2.VideoCapture(CLIP); os.makedirs(TMP+'/gfr',exist_ok=True)
     for i in range(T):
-        ok,fr=cap.read(); cv2.imwrite(f'/tmp/gfr/{i:04d}.png',fr)
+        ok,fr=cap.read(); cv2.imwrite(f'{TMP}/gfr/{i:04d}.png',fr)
     return T,P,rep,dict(camera_tilt_deg=round(float(np.degrees(th)),1),floor_fit_cm=round(float(e)*100,1),focal=round(f)),pad
 def init():
-    z=np.load('/tmp/game_scene.npz'); S.update({k:z[k] for k in z.files}); S['V']=np.load('/tmp/gs_V.npy',mmap_mode='r'); S['Vw']=np.load('/tmp/gs_Vw.npy',mmap_mode='r'); S['masks']=np.load('/tmp/gs_masks.npy',mmap_mode='r')
+    z=np.load(TMP+'/game_scene.npz'); S.update({k:z[k] for k in z.files}); S['V']=np.load(TMP+'/gs_V.npy',mmap_mode='r'); S['Vw']=np.load(TMP+'/gs_Vw.npy',mmap_mode='r'); S['masks']=np.load(TMP+'/gs_masks.npy',mmap_mode='r')
 TINT=[(235,200,120),(120,190,240),(160,235,150),(220,150,230)]
 BARH=lambda P: (26+34*P+1)//2*2
 def draw(i):
-    faces=S['faces']; W,H=[int(v) for v in S['WH']]; f=float(S['focal']); P=int(S['P']); fr=cv2.imread(f'/tmp/gfr/{i:04d}.png'); cx0,cy0,cw,ch=[float(v) for v in S['crop']]; k=720/cw; fr=fr[int(cy0):int(cy0+ch),int(cx0):int(cx0+cw)]
+    faces=S['faces']; W,H=[int(v) for v in S['WH']]; f=float(S['focal']); P=int(S['P']); fr=cv2.imread(f'{TMP}/gfr/{i:04d}.png'); cx0,cy0,cw,ch=[float(v) for v in S['crop']]; k=720/cw; fr=fr[int(cy0):int(cy0+ch),int(cx0):int(cx0+cw)]
     gc=S['gc']; big=len(gc)>0; CW,CH=(int(cw),int(ch)) if big else (720,405); kk=CW/cw
     base=fr.copy() if big else cv2.resize(fr,(720,405),interpolation=cv2.INTER_AREA); over=base.copy(); P2=lambda p: np.stack([(f*p[...,0]/p[...,2]+W/2-cx0)*kk,(f*p[...,1]/p[...,2]+H/2-cy0)*kk],-1)
     order=np.argsort([-S['V'][p,i,:,2].mean() for p in range(P)])
@@ -210,7 +211,7 @@ def draw(i):
     cv2.putText(row3,stamp,(row3.shape[1]-tw_-10,row3.shape[0]-10),cv2.FONT_HERSHEY_SIMPLEX,0.45,(150,150,150),1,cv2.LINE_AA)
     return np.vstack([r1,over,row3,bar]).tobytes()
 if __name__=='__main__':
-    t=time.time(); T,P,rep,info,pad=prep(); pad_big=None; zz=np.load('/tmp/game_scene.npz'); HITS=zz['hits']; EX=1 if len(HITS) else 0
+    t=time.time(); T,P,rep,info,pad=prep(); pad_big=None; zz=np.load(TMP+'/game_scene.npz'); HITS=zz['hits']; EX=1 if len(HITS) else 0
     for hfm,hp in HITS: print('CONTACT frame',hfm,NAMES[hp],'face pitch with ball rule',[round(float(v)) for v in pad[hp]['pitch'][hfm-3:hfm+4]],'| without',[round(float(v)) for v in pad[hp]['pitch_free'][hfm-3:hfm+4]])
     print('players',P,info); print(json.dumps(rep))
     for q in range(P):
