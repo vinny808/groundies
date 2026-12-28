@@ -79,46 +79,94 @@ def fit_paddle(K,masks,f,W,H,mscale=2.0,pins=None):
     A=unit(sm(A)); N=sm(N); N=unit(N-A*np.sum(N*A,1,keepdims=True))
     NH=np.zeros((T,3))
     for i in range(T): ah,nh=hand_guess(i,dom); NH[i]=unit(nh*np.cos(phi)+np.cross(ah,nh)*np.sin(phi))     # where the hand's own pose says the face points (either sign)
-    return dict(A=A,N=N,G=G,obs=obs,dom=dom,vh=vh,nhand=NH,phi_deg=float(np.degrees(phi)),measured=np.array([o is not None for o in obs]))
+    # How well the fitted paddle, drawn back into the picture, covers the outline it was fitted to (overlap over union, 0 to 1), and
+    # whether the outline can be trusted as the paddle on that frame. A reading at a hit is only given where it can (see face_reading).
+    iou=np.zeros(T); ok=np.zeros(T,bool); hh,ww=masks.shape[1:]
+    for i in idx:
+        face,hd=paddle_geometry(G[i],A[i],N[i]); pm=np.zeros((hh,ww),np.uint8)
+        for poly in (face,hd):
+            if poly[:,2].min()>0.05: cv2.fillPoly(pm,[np.round(proj(poly)/mscale).astype(np.int32)],1)
+        m=masks[i].astype(bool); u=int((pm.astype(bool)|m).sum()); iou[i]=float((pm.astype(bool)&m).sum())/u if u else 0.0
+        ok[i]=(not obs[i]['clamped']) and obs[i]['gap']<=GAP_MAX*obs[i]['La'] and iou[i]>=IOU_MIN
+    return dict(A=A,N=N,G=G,obs=obs,dom=dom,vh=vh,nhand=NH,iou=iou,ok=ok,phi_deg=float(np.degrees(phi)),measured=np.array([o is not None for o in obs]))
+IOU_MIN=0.5        # the fitted paddle must cover at least this share of the outline (overlap over union) for the outline to count as the paddle
+GAP_MAX=0.5        # and the outline must start within this many outline-lengths of the paddle hand
 HAND_MIN=1.5       # metres a second: below this the hand's direction is noise
 SIDE_MIN=0.25      # how squarely the face must lead the swing before we say which side struck the ball
+DEPTH_DOUBT=(0.5,1.0,2.0)   # the hand's speed towards or away from the camera is tried at these multiples; the leading side must not change
+TURN_TOL=20.0      # degrees: the two possible turns of the face count as one reading when this close
+SMALL_PX=80.0      # picture pixels: with a paddle outline shorter than this, drawn paddles of known angle were read up to 14 degrees out
+UP_TOL=10.0        # degrees: two estimates of up may move the reading by this much at most
 def hand_velocity(K,dom):
     """Velocity of the paddle hand in camera space, per frame, smoothed over 5 frames (units: metres a frame)."""
     H=K[:,HANDS[dom]['fingers']].mean(1); k=np.ones(5)/5
     H=np.stack([np.convolve(np.pad(H[:,c],2,mode='edge'),k,mode='valid') for c in range(3)],1); return np.gradient(H,axis=0)
-def face_reading(R,up,fh,fps=None,dv=None):
+def contact_frame(ball,fh,before=5,after=3):
+    """The frame near fh on which the tracked ball's path bends most sharply from one frame to the next. Hits are found from the bend
+    measured over several frames, which in slow motion can sit a few frames after the touch, by when the paddle has turned.
+    ball: T x 2 picture positions (nan where not tracked). Returns fh unless another frame's bend is clearly sharper (1.5 times)."""
+    T=len(ball); ok=lambda q: 0<=q<T and bool(np.isfinite(ball[q][0])); ch={}
+    for q in range(max(0,fh-before),min(T,fh+after+1)):
+        if not ok(q): continue
+        a=next((q-j for j in (1,2) if ok(q-j)),None); b=next((q+j for j in (1,2) if ok(q+j)),None)
+        if a is not None and b is not None: ch[q]=float(np.linalg.norm((np.asarray(ball[b],float)-ball[q])/(b-q)-(np.asarray(ball[q],float)-ball[a])/(q-a)))
+    if not ch: return int(fh)
+    q=max(ch,key=lambda k:(ch[k],-abs(k-fh))); return int(q) if ch[q]>1.5*ch.get(fh,0.0) else int(fh)
+def face_reading(R,up,fh,fps=None,dv=None,up_alt=None):
     """Paddle face angle at a hit on frame fh. up: the up direction in camera space. fps: real frames a second, if known.
     dv: the ball's change of velocity in the picture at the hit (after minus before), if the ball was tracked through it.
+    up_alt: a second, independent estimate of up, if there is one. The reading must not depend on which is used.
     Neutral is the face standing straight up and down. Open: the face that struck the ball tilts up to the sky; closed: down to the ground.
-    The picture leaves two things open, and each is settled here or the reading is withheld:
-      which face struck the ball - the one leading the swing (paddle hand's motion) and the one the ball left from (dv), not always
-        the one towards the camera. A hand that is hardly moving says nothing, and if hand and ball disagree no side is named;
-      which way the face is turned - a paddle seen at an angle looks the same turned either way, so both are worked out and must agree."""
+    A number is given only when each of these holds, and withheld ('unsure') otherwise:
+      the outline is the paddle - on the contact frame and a frame next to it the fitted paddle covers the outline (R['ok']);
+      which face struck the ball is known - the one leading the swing (paddle hand's motion) and the one the ball left from (dv), not
+        always the one towards the camera. A hand that is hardly moving says nothing; the hand's motion towards or away from the camera
+        is the least sure part of it, so the answer must stay the same with that part halved or doubled; if hand and ball disagree no
+        side is named. Hand and ball together can give 'good'; one of them alone gives 'likely' at most;
+      which way the face is turned is known - a paddle seen at an angle looks the same turned either way, so both are worked out. They
+        must be within 20 degrees, or the ball must pick one. The hand's pose was already used to choose the fitted turn, so it cannot
+        confirm it; it can only contradict;
+      up is known - with a second estimate of up the reading must be within UP_TOL degrees of the first."""
     T=len(R['A']); a0,a1=max(0,fh-3),min(T,fh+2); A=R['A'][fh]; N=R['N'][fh]; vv=unit(R['G'][fh]+A*0.2); e1=unit(np.cross(A,vv)); N2=N-2*(N@e1)*e1
-    vmean=R['vh'][a0:a1].mean(0); vm=unit(vmean); sp=float(np.linalg.norm(vmean)); peak=float(np.linalg.norm(R['vh'],axis=1).max())
+    up=np.asarray(up,float); ups=[unit(up)]+([unit(np.asarray(up_alt,float))] if up_alt is not None else []); upm=unit(np.sum(ups,axis=0))
+    vmean=R['vh'][a0:a1].mean(0); sp=float(np.linalg.norm(vmean)); peak=float(np.linalg.norm(R['vh'],axis=1).max())
     moving=sp*fps>=HAND_MIN if fps else sp>=0.35*peak and sp>=0.01
-    out=dict(face_seen=bool(R['measured'][max(0,fh-2):fh+3].any()))
+    seen=bool(R['measured'][max(0,fh-2):fh+3].any())
+    okf=np.asarray(R['ok'],bool) if 'ok' in R else np.asarray(R['measured'],bool)
+    trusted=bool(okf[fh] and ((fh>0 and okf[fh-1]) or (fh+1<T and okf[fh+1])))
+    o_=R['obs'][fh] if 'obs' in R and R['obs'][fh] else None; small=bool(o_ and o_['La']<SMALL_PX)     # a small paddle in the picture never gets better than 'about'
+    out=dict(face_frame=int(fh),face_seen=seen,face_outline_ok=trusted,face_outline_px=round(float(o_['La'])) if o_ else None)
     dvu=None if dv is None or np.linalg.norm(dv)<1e-6 else unit(np.asarray(dv,float))
-    def one(n):
-        lead=float(n@vm) if moving else 0.0; ni=(n-vv*(n@vv))[:2]; ball=float(unit(ni)@dvu) if dvu is not None and np.linalg.norm(ni)>0.15 else 0.0
-        votes=[np.sign(x) for x in (lead,ball) if abs(x)>=SIDE_MIN]
+    def lead_of(n):
+        if not moving: return 0.0
+        l=[float(n@unit(vmean*np.array([1.0,1.0,s]))) for s in DEPTH_DOUBT]           # depth of the hand is the body model's weakest part
+        return l[len(l)//2] if all(x>0 for x in l) or all(x<0 for x in l) else 0.0
+    def ball_of(n):
+        ni=(n-vv*(n@vv))[:2]; return float(unit(ni)@dvu) if dvu is not None and np.linalg.norm(ni)>0.15 else 0.0
+    def one(n,u):
+        lead,ball=lead_of(n),ball_of(n); votes=[np.sign(x) for x in (lead,ball) if abs(x)>=SIDE_MIN]
         side=0.0 if not votes or (len(votes)==2 and votes[0]!=votes[1]) else float(votes[0])
-        return float(np.degrees(np.arcsin(np.clip((n*(side or 1.0))@up,-1,1)))),side,lead,ball
-    # What tells the two turns apart: the hand's own pose, and whether hand and ball name the same striking side for it.
+        return float(np.degrees(np.arcsin(np.clip((n*(side or 1.0))@u,-1,1)))),side,lead,ball,len(votes)
+    # What tells the two turns apart: whether hand and ball name the same striking side for it. The hand's pose can only object.
     nh=R['nhand'][fh] if 'nhand' in R else None; m1,m2=(abs(float(N@nh)),abs(float(N2@nh))) if nh is not None else (0.0,0.0)
-    agree=lambda n: (lambda l,b: 0 if abs(l)<SIDE_MIN or abs(b)<SIDE_MIN else (1 if l*b>0 else -1))(float(n@vm) if moving else 0.0,float(unit((n-vv*(n@vv))[:2])@dvu) if dvu is not None and np.linalg.norm((n-vv*(n@vv))[:2])>0.15 else 0.0)
-    f_hand=1 if m1-m2>0.15 else (-1 if m2-m1>0.15 else 0); f_ball=1 if agree(N)>agree(N2) else (-1 if agree(N2)>agree(N) else 0)
-    if agree(N)<0 and agree(N2)>0: N,N2=N2,N; f_ball=1; f_hand=-f_hand; m1,m2=m2,m1          # the fit's turn has hand and ball at odds and the other does not
-    (d1,s1,l1,b1),(d2,s2,l2,b2)=one(N),one(N2); word=lambda d: 'square' if abs(d)<5 else ('open' if d>0 else 'closed')
-    out.update(face_deg=round(d1),face_other_reading_deg=round(d2),face_leads_swing=round(l1,2),face_ball_leaves=round(b1,2),face_towards_camera=bool(s1>=0),face_turn_settled_by=[w for w,f_ in (('hand',f_hand),('ball',f_ball)) if f_>0])
-    if not out['face_seen']: conf,why='unsure','paddle outline lost at contact'
+    agree=lambda n: (lambda l,b: 0 if abs(l)<SIDE_MIN or abs(b)<SIDE_MIN else (1 if l*b>0 else -1))(lead_of(n),ball_of(n))
+    f_hand=1 if m1-m2>0.15 else (-1 if m2-m1>0.15 else 0); f_ball=1 if agree(N)>agree(N2) else (-1 if agree(N2)>agree(N) else 0); swapped=False
+    if agree(N)<0 and agree(N2)>0: N,N2=N2,N; f_ball=1; f_hand=-f_hand; m1,m2=m2,m1; swapped=True      # the fit's turn has hand and ball at odds and the other does not
+    (d1,s1,l1,b1,nv),(d2,s2,l2,b2,_)=one(N,upm),one(N2,upm); word=lambda d: 'square' if abs(d)<5 else ('open' if d>0 else 'closed')
+    up_spread=abs(one(N,ups[0])[0]-one(N,ups[1])[0]) if len(ups)>1 else 0.0
+    close=s2!=0 and abs(d1-d2)<=TURN_TOL; why=None
+    out.update(face_deg=round(d1),face_other_reading_deg=round(d2),face_leads_swing=round(l1,2),face_ball_leaves=round(b1,2),face_towards_camera=bool(float((N*(s1 or 1.0))@vv)<0),
+               face_matches_drawn=not swapped,face_turn_settled_by=[w for w,f_ in (('ball',f_ball),) if f_>0 and f_hand>=0],face_up_spread_deg=round(up_spread,1))
+    if not seen: conf,why='unsure','paddle outline lost at contact'
+    elif not trusted: conf,why='unsure','the outline at contact is not clearly the paddle (hidden, too small, or mixed with the hand or ball)'
     elif s1==0: conf,why='unsure',('hand and ball disagree about which side struck the ball' if abs(l1)>=SIDE_MIN and abs(b1)>=SIDE_MIN
-                                          else 'paddle hand hardly moving and ball not tracked through the hit' if not moving else 'paddle moving edge-first, so the striking side is not clear')
-    elif s2==0: conf,why=('likely',None) if f_hand+f_ball>=1 and min(f_hand,f_ball)>=0 else ('unsure','the paddle could be turned either way and nothing in the picture settles it')
-    elif abs(d1-d2)<=20: conf,why='good',None
-    elif f_hand+f_ball>=2: conf,why='good',None
-    elif f_hand+f_ball==1 and min(f_hand,f_ball)>=0: conf,why='likely',None
-    elif word(d1)==word(d2): conf,why='range',None
+                                          else 'paddle hand hardly moving and ball not tracked through the hit' if not moving else 'the striking side is not clear (paddle moving edge-first, or it hangs on how far the hand moved towards the camera)')
+    elif up_spread>UP_TOL: conf,why='unsure','which way is up could not be worked out well enough from this camera angle'
+    elif close and word(d1)==word(d2): conf='good' if nv==2 and not small else 'likely'
+    elif close: conf='likely'; d1=d2=(d1+d2)/2; out['face_deg']=round(d1)                          # either side of upright and close together: give the middle
+    elif swapped: conf,why='unsure','the ball and the fitted paddle disagree about which way the face is turned'
+    elif f_ball>0 and f_hand>=0: conf='likely'
+    elif s2!=0 and word(d1)==word(d2): conf='range'
     else: conf,why='unsure','the paddle could be turned either way and nothing in the picture settles it'
     if s2==0: d2=d1
     lo,hi=sorted([abs(d1),abs(d2)])

@@ -26,6 +26,10 @@ def prep():
         d=feet[:,1]*np.cos(th)+feet[:,2]*np.sin(th); c=np.median(d); e=np.median(np.abs(d-c))
         if best is None or e<best[0]: best=(e,th,c)
     e,th,c0=best; down=np.array([0,np.cos(th),np.sin(th)],np.float32); right=np.array([1,0,0],np.float32); fwd=np.cross(right,down); Mw=np.stack([right,-down,fwd])
+    # A second estimate of up, from the players themselves: head over ankles, middle value over the clip (no sideways lean of the camera
+    # assumed, as for the floor). The floor fit above can be far out when one player is in view for a moment, so face_reading wants both.
+    hb=np.concatenate([K[p][:,0]-(K[p][:,13]+K[p][:,14])/2 for p in range(P)]); hb=np.median(hb/(np.linalg.norm(hb,axis=1,keepdims=True)+1e-9),axis=0); hb[0]=0; up_body=hb/(np.linalg.norm(hb)+1e-9)
+    face_at=lambda p,fh,dv: SL.face_reading(fits[p],Mw[1],SL.contact_frame(ball,int(fh)),FPS,dv,up_alt=up_body)
     tw=lambda X: (X@Mw.T)+np.array([0,c0,0],np.float32); Vw=tw(V); pc=Vw.mean(2); lo=pc.reshape(-1,3).min(0); hi=pc.reshape(-1,3).max(0); centre=np.array([(lo[0]+hi[0])/2,0.95,(lo[2]+hi[2])/2],np.float32); span=float(np.hypot(hi[0]-lo[0],hi[2]-lo[2])); dist=float(max(7.5,5.0+1.5*span)) if P<3 else float(max(9,(span/2+1.5)/0.34))
     pad=[]
     for p in range(P):
@@ -88,7 +92,7 @@ def prep():
                   swing_time_s=round((fh-st)/FPS,2) if FPS else None,hand_speed_is_real=bool(FPS))
         hand_out['hits'].append(hrec); e_.update({k_:v_ for k_,v_ in hrec.items() if k_!='frame'})
         near=[h_ for h_ in hits if h_['player']==p and abs(h_['frame']-fh)<=3]; dv_=(np.array(near[0]['v_after'])-np.array(near[0]['v_before'])) if near else None
-        fr=SL.face_reading(fits[p],Mw[1],int(fh),FPS,dv_); FACE[int(fh)]=fr; e_.update(fr)
+        fr=face_at(p,fh,dv_); FACE[int(fh)]=(p,fr); e_.update(fr)
     json.dump(hand_out,open(f'{D}/hand.json','w'),indent=1); print('hand',json.dumps(hand_out['players']),json.dumps(hand_out['hits']))
     if cs and os.path.exists(f'{D}/shots.json'):
         try:
@@ -105,7 +109,10 @@ def prep():
     for h_,s_ in zip(hits,shots):
         m_=min(cs,key=lambda q:abs(q-h_['frame'])) if cs else None; e_=cs[m_] if m_ is not None and abs(m_-h_['frame'])<=3 else None
         hl.append(f"{e_['shot']}, {e_['speed_mph']} mph" if e_ and 'speed_mph' in e_ else s_['label'])
-    ft=[SL.face_reading(fits[h_['player']],Mw[1],int(h_['frame']),FPS,np.array(h_['v_after'])-np.array(h_['v_before']))['face_text'] if fits[h_['player']] is not None else 'paddle not found' for h_ in hits]
+    ft=[]                                                                                           # the video says what the shot table says
+    for h_ in hits:
+        m_=[q for q,(p_,_) in FACE.items() if p_==h_['player'] and abs(q-h_['frame'])<=3]
+        ft.append(FACE[min(m_,key=lambda q:abs(q-h_['frame']))][1]['face_text'] if m_ else face_at(h_['player'],h_['frame'],np.array(h_['v_after'])-np.array(h_['v_before']))['face_text'] if fits[h_['player']] is not None else 'paddle not found')
     np.savez('/tmp/game_scene.npz',fps=np.array(FPS or 0.0),hlab=np.array(hl+['']),ftxt=np.array(ft+['']),bnc=np.array([b_['frame'] for b_ in evs if b_['kind']=='bounce'],int),crop=crop,gc=gc,ballS=Sb,Cm=np.array(Cm),hits=hf,faces=faces,WH=np.array([W,H]),focal=f,centre=centre,P=P,dist=dist,
              **{f'{k}{p}':pad[p][k] for p in range(P) if pad[p] for k in pad[p]},has=np.array([pad[p] is not None for p in range(P)]))
     np.save('/tmp/gs_V.npy',V.astype(np.float32)); np.save('/tmp/gs_Vw.npy',Vw.astype(np.float32)); np.save('/tmp/gs_masks.npy',masks)
