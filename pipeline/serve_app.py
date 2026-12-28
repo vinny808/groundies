@@ -8,8 +8,11 @@ request comes first gets it:
   web      CPU. Serves the page, stores the upload, and does the CPU work: finding every hit from the ball
            (/api/plan), then reading the shots, ball speed and drawing the reel (/api/finish).
   analyze  GPU. /run/{job} fits the 3D body and paddle, for the hitter around each hit (whole-video mode) or for
-           every player in every frame of one short stretch (clip mode). /alive keeps its container up while it works,
+           every player in every frame of one short stretch (clip mode). In whole-video mode it shares the hits out
+           to the worker function, one hit per GPU, and works through hits itself as well. /alive keeps its container up while it works,
            and /stop/{job} ends it early (used when a job is deleted).
+
+  worker   GPU, up to EXTRA_GPUS containers. /win/{job}/{k} analyses one hit and answers when it is done.
 
 Every stage can be restarted: it skips what is already done, and a stage that has stopped reporting for three
 minutes may be claimed again. So a container that is shut down mid-job costs at most the hit it was working on.
@@ -40,6 +43,8 @@ access = modal.Secret.from_name("groundies-access" + SUF)
 stage = modal.Secret.from_dict({"GROUNDIES_STAGE": STAGE})
 
 CLIP_MAX_SECONDS = 12.0       # one short stretch, every player, every frame
+EXTRA_GPUS = 5                # whole-video mode: hits are analysed on this many more GPUs at once, on top of the first
+SIDE_BY_SIDE = 4              # finishing: this many shots are read, and this many hits drawn, at once
 WHOLE_MAX_SECONDS = 180.0     # whole video, hitter only around each hit
 MAX_UPLOAD_MB = 600
 CODE_DIR = "/data/code" + SUF
@@ -49,6 +54,7 @@ CONFIG = f"/data/serve_config{SUF}.json"
 
 _ACTIVE = set()     # jobs this container is working on right now
 _STOP = set()       # jobs deleted while this container was working on them
+_GONE = set()       # jobs an extra GPU reported as deleted: this container stops writing to them (they are in _STOP too)
 _LOCK = __import__("threading").Lock()
 _CLAIM = __import__("threading").Lock()     # the page and the server may ask for the same stage at the same moment
 
@@ -207,6 +213,107 @@ class _beat:
         _ACTIVE.discard(self.job)
 
 
+_GPU = __import__("threading").Lock()       # one hit at a time on a GPU
+
+
+def _window(job, k, g, strict=False):
+    """3D body and paddle for the hitter in clip k of a job. Leaves shot.npz, or skip.txt when it turns out not to be
+    a hit (the GPU step found no player near the ball). Returns the GPU seconds it took.
+    Anything else going wrong is a fault, not a verdict on the hit. With strict (the extra GPUs) it is raised, so the
+    hit goes back to be tried on the first GPU; without, it is skipped so the job can finish, and logged."""
+    import json, time, traceback
+    d = f"{JOBS}/{job}"
+    w = json.load(open(f"{d}/plan.json"))["windows"][k]
+    wd = f"{d}/{w['dir']}"
+    with _GPU:
+        t1 = time.time()
+        try:
+            g.run_core(wd, 1, focus=tuple(w["focus"]) if w.get("focus") else None)
+            os.replace(f"{wd}/out/shot.npz", f"{wd}/shot.npz")
+        except Exception as e:
+            not_a_hit = isinstance(e, RuntimeError) and str(e).startswith("no player")
+            if strict and not not_a_hit:
+                raise
+            if not not_a_hit:
+                try:
+                    open(f"{d}/error.txt", "a").write(f"hit {k} skipped after a fault:\n{traceback.format_exc()}\n")
+                except Exception:
+                    pass
+            open(f"{wd}/skip.txt", "w").write(str(e)[:300])
+        return time.time() - t1
+
+
+def _share_out(todo, local, remote, stopped, extra, report, patience=240.0, poll=2.0):
+    """Work through the hits in todo on this GPU (local(k) -> seconds) and on up to `extra` others
+    (remote(k) -> {"state": "ok" | "skip", "seconds": s}, anything else is a failure). Each hit is counted once.
+
+    - A helper that fails puts its hit back and stops being used. A helper that says the job is "gone" stops everything.
+    - A hit that has been out with a helper for longer than `patience` seconds is done here as well once there is
+      nothing else left to do, so a GPU that never starts cannot hold the job up. Whichever finishes first counts.
+    - Once this returns nothing more is reported, however late a helper answers.
+    report(hits finished, their GPU seconds, GPUs that have delivered) is called after each hit.
+    Returns ({hit: seconds}, gone)."""
+    import collections, threading, time
+    todo = collections.deque(todo)
+    lock = threading.Lock()
+    done, out, delivered = {}, {}, set()
+    state = dict(closed=False, gone=False)
+
+    def finish(k, seconds, who):
+        with lock:
+            out.pop(k, None)
+            if state["closed"] or k in done:
+                return
+            done[k] = seconds
+            delivered.add(who)
+            report(len(done), sum(done.values()), len(delivered | {0}))
+
+    def helper(i):
+        while not stopped() and not state["closed"] and not state["gone"]:
+            with lock:
+                if not todo:
+                    return
+                k = todo.popleft()
+                out[k] = time.time()
+            try:
+                r = remote(k) or {}
+            except Exception:
+                r = {}
+            if r.get("state") in ("ok", "skip"):
+                finish(k, r.get("seconds") or 0, i)
+                continue
+            with lock:
+                if r.get("state") == "gone":
+                    state["gone"] = True
+                if k in out and k not in done:                 # not taken over meanwhile: back in the queue
+                    out.pop(k)
+                    todo.appendleft(k)
+            return                                             # that GPU did not start or broke: stop using it
+
+    helpers = [threading.Thread(target=helper, args=(i + 1,), daemon=True) for i in range(max(0, min(extra, len(todo) - 1)))]
+    for h in helpers:
+        h.start()
+    try:
+        while not stopped() and not state["gone"]:
+            with lock:
+                k = todo.popleft() if todo else None
+                if k is None:
+                    late = [q for q, t0 in out.items() if time.time() - t0 > patience]
+                    if late:
+                        k = min(late, key=out.get)
+                        out.pop(k)
+                    elif not out:
+                        break
+            if k is None:
+                time.sleep(poll)
+                continue
+            finish(k, local(k), 0)
+    finally:
+        with lock:
+            state["closed"] = True
+    return dict(done), state["gone"]
+
+
 def _prepare_clip(d, prm):
     """Trim the upload to the chosen stretch at 30 frames a second. Returns (width, height, frames)."""
     import subprocess, cv2
@@ -236,7 +343,7 @@ def _prepare_clip(d, prm):
     return W, H, T
 
 
-@app.function(image=web_image, volumes={"/data": data}, secrets=[access, stage], timeout=1800, cpu=4, memory=8192,
+@app.function(image=web_image, volumes={"/data": data}, secrets=[access, stage], timeout=1800, cpu=8, memory=16384,
               max_containers=2, scaledown_window=900, restrict_modal_access=True)      # stays up 15 minutes after the last
 #                                                  request, so a CPU stage finishes even if the phone goes to sleep
 @modal.concurrent(max_inputs=20)
@@ -350,11 +457,16 @@ def web():
         def work():
             p = json.load(open(f"{d}/plan.json"))
             wins = [w for w in p["windows"] if os.path.exists(f"{d}/{w['dir']}/shot.npz")]
-            for k, w in enumerate(wins):
+            from concurrent.futures import ThreadPoolExecutor
+            import shutil
+
+            def read(w):
                 wd = f"{d}/{w['dir']}"
                 if not os.path.exists(f"{wd}/shots.json"):
-                    _write_status(job, step=f"Reading shot {k + 1} of {len(wins)}", pct=75 + int(8 * k / max(1, len(wins))))
                     subprocess.run([sys.executable, f"{CODE_DIR}/shots.py", wd, f"{wd}/clip.mp4", "auto"], capture_output=True, text=True, env=env, cwd="/tmp")
+            _write_status(job, step=f"Reading {len(wins)} shots", pct=76)
+            with ThreadPoolExecutor(SIDE_BY_SIDE) as ex:       # each is its own process; they share nothing but the CPU
+                list(ex.map(read, wins))
             if not os.path.exists(f"{d}/flights.done"):
                 _write_status(job, step="Working out ball speed", pct=84)
                 a = [sys.executable, f"{CODE_DIR}/hits_first.py", "flights", d, f"{d}/clip.mp4"] + ([] if prm["slowmo"] else ["30"])
@@ -367,11 +479,20 @@ def web():
                         hit_wins.append(w)
                 except Exception:
                     pass
-            for k, w in enumerate(hit_wins):
+            drawn = [0]
+
+            def draw(w):
                 wd = f"{d}/{w['dir']}"
                 if not os.path.exists(f"{wd}/breakdown.mp4"):
-                    _write_status(job, step=f"Drawing hit {k + 1} of {len(hit_wins)}", pct=86 + int(11 * k / max(1, len(hit_wins))))
-                    subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]), capture_output=True, text=True, env=env, cwd="/tmp")
+                    scratch = f"/tmp/draw_{job}_{w['dir']}"    # the renderer's scratch files, kept apart from the other renders
+                    subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]),
+                                   capture_output=True, text=True, env=dict(env, GROUNDIES_TMP=scratch), cwd="/tmp")
+                    shutil.rmtree(scratch, ignore_errors=True)
+                drawn[0] += 1
+                _write_status(job, step=f"Drawn {drawn[0]} of {len(hit_wins)} hits", pct=86 + int(11 * drawn[0] / max(1, len(hit_wins))))
+            _write_status(job, step=f"Drawing {len(hit_wins)} hits", pct=86)
+            with ThreadPoolExecutor(SIDE_BY_SIDE) as ex:
+                list(ex.map(draw, hit_wins))
             _write_status(job, step="Joining the reel", pct=98)
             subprocess.run([sys.executable, f"{CODE_DIR}/hits_first.py", "merge", d], capture_output=True, text=True, env=env, cwd="/tmp")
             has_video = os.path.exists(f"{d}/reel.mp4")
@@ -471,24 +592,30 @@ def analyze():
         return gpu_core
 
     def run_hits(job, d):
-        """Whole-video mode, stage 2: 3D body and paddle for the hitter in each clip. Resumable."""
+        """Whole-video mode, stage 2: 3D body and paddle for the hitter in each clip. Resumable. The hits are shared
+        with the worker function's GPUs (see _share_out); if none of them answers, this GPU does them all."""
         p = json.load(open(f"{d}/plan.json"))
         n = len(p["windows"])
-        g = core()
-        for k, w in enumerate(p["windows"]):
-            wd = f"{d}/{w['dir']}"
-            if os.path.exists(f"{wd}/shot.npz") or os.path.exists(f"{wd}/skip.txt"):
-                continue
-            if job in _STOP:
-                break
-            _write_status(job, step=f"Analysing hit {k + 1} of {n}", pct=25 + int(50 * k / n))
-            t1 = time.time()
-            try:
-                g.run_core(wd, 1, focus=tuple(w["focus"]) if w.get("focus") else None)
-                os.replace(f"{wd}/out/shot.npz", f"{wd}/shot.npz")
-            except Exception as e:
-                open(f"{wd}/skip.txt", "w").write(str(e)[:300])            # usually: no player near the ball, so not a hit
-            _write_status(job, gpu_seconds=round(_read_status(job).get("gpu_seconds", 0) + time.time() - t1))
+        todo = [k for k, w in enumerate(p["windows"])
+                if not (os.path.exists(f"{d}/{w['dir']}/shot.npz") or os.path.exists(f"{d}/{w['dir']}/skip.txt"))]
+        before = n - len(todo)
+        gpu_before = _read_status(job).get("gpu_seconds", 0)
+        me = _urls()[1]
+        far = me.replace("-analyze.", "-worker.")
+        extra = EXTRA_GPUS if far and far != me else 0         # an address we cannot turn into the worker's: go alone
+
+        def report(count, seconds, gpus):
+            _write_status(job, step=f"Analysed {before + count} of {n} possible hits" + (f" on {gpus} GPUs" if gpus > 1 else ""),
+                          pct=25 + int(50 * (before + count) / n), gpu_seconds=round(gpu_before + seconds))
+
+        # The call below can outlast its timeout: Modal answers a request still running at 150 seconds with a redirect
+        # that urllib follows, up to about 750 seconds in all. _share_out's patience is what bounds the wait.
+        done, gone = _share_out(todo, lambda k: _window(job, k, core()), lambda k: _call(f"{far}/win/{job}/{k}", timeout=300),
+                                lambda: job in _STOP, extra, report)
+        if gone:                                               # an extra GPU, with a fresh view of the Volume, found the job deleted.
+            _GONE.add(job)                                     # Stop writing to it, but do not delete on its word alone: if it was
+            _STOP.add(job)                                     # wrong, the job goes quiet and Resume picks it up from the Volume.
+            return None
         if job in _STOP:                                       # deleted while it ran: leave nothing behind
             shutil.rmtree(d, ignore_errors=True)
             data.commit()
@@ -539,6 +666,9 @@ def analyze():
         d = f"{JOBS}/{job}"
         if not os.path.exists(f"{d}/params.json"):
             raise HTTPException(404, "No such job")
+        if job in _GONE:                                       # it is on the Volume after all: an extra GPU was wrong to call it deleted
+            _GONE.discard(job)
+            _STOP.discard(job)
         hits = json.load(open(f"{d}/params.json")).get("mode", "clip") == "hits"
         working = "gpu_running" if hits else "running"
         prm = _claim(job, ("planned" if hits else "uploaded",), working, "Starting the GPU")
@@ -554,5 +684,64 @@ def analyze():
         _background(job, (lambda: run_hits(job, d)) if hits else (lambda: run_clip(job, d, prm)), (f"{me}/alive", "GET"), limit,
                     {"gpu_done": f"{web_url}/api/finish/{job}"})
         return {"state": working}
+
+    return api
+
+
+@app.function(image=gpu_image, gpu=["A10G", "L4", "L40S"], cpu=4, memory=32768,
+              volumes={"/models": models, "/data": data}, secrets=[access, stage], timeout=1800,
+              max_containers=EXTRA_GPUS, scaledown_window=60, restrict_modal_access=True)
+@modal.asgi_app()
+def worker():
+    """An extra GPU for whole-video mode. It takes one hit at a time from the GPU that is running the job, and the
+    request stays open until that hit is done, so nothing else has to keep this container up."""
+    import shutil, sys
+    from fastapi import FastAPI, Header, HTTPException
+
+    api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @api.post("/win/{job}/{k}")
+    @api.get("/win/{job}/{k}")          # not expected to be reached: when a request runs past 150 seconds Modal redirects the caller
+    def win(job: str, k: int, x_access_code: str = Header(None)):   # to a result address that it serves itself, without calling this again
+        if not _check(x_access_code):
+            raise HTTPException(401, "Wrong access code")
+        if not _job_ok(job):
+            raise HTTPException(404, "No such job")
+        data.reload()                                          # safe: this container does one hit at a time
+        d = f"{JOBS}/{job}"
+        if not os.path.exists(f"{d}/params.json"):
+            return {"state": "gone"}                           # deleted: the GPU running the job stops on this
+        if not os.path.exists(f"{d}/plan.json"):
+            raise HTTPException(404, "No such job")
+        if _read_status(job).get("state") != "gpu_running":
+            return {"state": "late"}                           # the job has moved on without this request: do no work for it
+        if CODE_DIR not in sys.path:
+            sys.path.insert(0, CODE_DIR)
+        import gpu_core, json, traceback
+        w = json.load(open(f"{d}/plan.json"))["windows"]
+        if not 0 <= k < len(w):
+            raise HTTPException(404, "No such hit")
+        wd = f"{d}/{w[k]['dir']}"
+        seconds, fault = 0.0, None
+        if not (os.path.exists(f"{wd}/shot.npz") or os.path.exists(f"{wd}/skip.txt")):
+            try:
+                seconds = _window(job, k, gpu_core, strict=True)
+            except Exception:
+                fault = traceback.format_exc()                 # a fault here is not "not a hit": the first GPU tries it again
+        shutil.rmtree(f"{wd}/out", ignore_errors=True)
+        if fault:
+            try:
+                open(f"{wd}/worker_error.txt", "a").write(fault + "\n")
+            except Exception:
+                pass
+        data.commit()
+        data.reload()
+        if not os.path.exists(f"{d}/params.json"):             # the job was deleted meanwhile: leave nothing behind
+            shutil.rmtree(d, ignore_errors=True)
+            data.commit()
+            return {"state": "gone"}
+        if fault:
+            return {"state": "error", "seconds": 0}
+        return {"state": "ok" if os.path.exists(f"{wd}/shot.npz") else "skip", "seconds": round(seconds, 1)}
 
     return api

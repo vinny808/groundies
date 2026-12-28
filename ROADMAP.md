@@ -87,3 +87,27 @@ Suggested order, differing from the list below in two places: trustworthy face a
 5. **Keep player identities through a doubles rally** (M). Use appearance cues plus a tap to name each player.
 
 Then: rally and error stats; a handoff to PickleClip (vinny808/pickleclip) that stamps hit times and speeds onto the slow-mo reels; share links; and last, a skill rating once there's a labelled accuracy set to back it.
+
+
+## Notes from Claude (December 28, 2026): version 0.7.1
+
+Measured on the staging copy with the 33-second slow-motion game (7 likely hits, 4 real):
+
+| | 0.6.0 | 0.7.1 |
+|---|---|---|
+| Finding hits (CPU) | about 5 min | 4.6 min |
+| 3D body and paddle (GPU) | about 10 min, one GPU | 2.5 min, six GPUs |
+| Shots, ball speed, drawing (CPU) | about 2.5 to 6 min | 2.2 min |
+| Upload to finished reel | 21 min | 9.4 min |
+
+- **Face angle is now honest, and on this footage that means blank.** An independent review drew the fitted paddle over
+  the picture at each of the four hits: none sat on the paddle (hand, shorts, ball, or hidden behind the body), and one
+  was read four frames late. All four now say "face angle not clear on this shot" with the reason. No real clip has
+  yet produced a face angle that was confirmed by eye. Numbers shown before 0.7.0 on wide shots should not be trusted.
+- **What a trustworthy face angle needs next**, in order: (1) a paddle outline that is the paddle at contact: a second,
+  zoomed pass at full resolution around the hand, and a paddle-specific detector instead of "tennis racket";
+  (2) a better "up" than one player's feet (use the court lines); (3) footage of a paddle held at known angles to
+  check against. Until then the gates stay strict.
+- **Next for speed:** finding hits is now half the wait and runs on one CPU core.
+- Not run for real: a worker GPU that fails mid-job, a job deleted mid-run, two jobs at once. These are covered by
+  stand-in tests only (`test_fanout.py`).

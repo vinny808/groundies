@@ -1,6 +1,6 @@
 # Groundies GPU pipeline
 
-**Version 0.6.1** · Last updated 2026-12-24 (set in `version.py`, shown on the breakdown video and in `shots.json`)
+**Version 0.7.1** · Last updated 2026-12-28 (set in `version.py`, shown on the breakdown video and in `shots.json`)
 
 This folder is the rented-GPU route: it takes a short video of a pickleball point and produces 3D bodies,
 3D paddles, the ball's path, each hit and bounce, and a shot table with ball speed. It is separate from the
@@ -73,8 +73,20 @@ How it is built:
 - **Library.** `/api/jobs` lists every analysis kept on the Volume and `/api/delete/{job}` removes one. The page shows them
   under "Your videos", saves a result through the phone's share sheet, shows upload progress, and asks the browser to
   keep the screen awake while a job runs.
-- **Limits.** 600 MB per upload, landscape video only, one GPU job at a time. The original upload is deleted
-  once it has been trimmed; the trimmed clip and results stay on the Volume.
+- **Limits.** 600 MB per upload, landscape video only. The original upload is deleted
+  once it has been trimmed; the trimmed clip and results stay on the Volume. Nothing on the server stops two jobs
+  running at once; they would share the same GPUs.
+- **Several GPUs for a whole video** (`_share_out` in `serve_app.py`, checks in `test_fanout.py`). The `analyze` container
+  hands hits one at a time to up to five `worker` containers (`EXTRA_GPUS`) over HTTP and works through hits itself.
+  A worker that fails or does not answer is dropped and its hit goes back in the queue; a hit that has been out for four
+  minutes is also done on the first GPU once nothing else is left, so a GPU that never starts cannot stall the job (its
+  request can otherwise stay open for about 750 seconds: Modal redirects every 150 seconds and urllib follows four).
+  Only "no player near the ball" marks a clip as not a hit; any other fault on a worker sends the hit back to the first
+  GPU, and a fault there is skipped and logged in `error.txt`. A worker does nothing for a job that is no longer in the GPU
+  stage, and one that finds the job deleted says so, which stops the rest. **None of this has been run on Modal**: the
+  checks use stand-in workers. Not covered by them: Volume commits from several containers at once, the redirect itself,
+  and cost (each worker loads the models before its first hit and stays up 60 seconds after its last; `gpu_seconds` in the
+  summary counts analysis time only, not that).
 
 Checked on the staging copy, by a script that plays the page's part:
 
@@ -153,6 +165,30 @@ exists in the original Modal workspace.
 - **3D paddle.** The grip is placed at the finger joints of the paddle hand. The tip comes from the outline's far
   end, and the face turn from how wide the outline looks compared with a real paddle (20 cm). That leaves an
   open-or-closed ambiguity, settled by smoothness over time and, near a hit, by the direction the ball was pushed.
+- **Face angle at a hit** (`shotlib.face_reading`, checks in `test_face.py`). Neutral is the face standing straight up and
+  down; open means the face that struck the ball tilts up to the sky, closed means down to the ground. A number is shown
+  only when all of the following hold; otherwise the shot says "face angle not clear" and `face_why` in `shots.json`
+  (and the table cell's tooltip) says which one failed.
+  - *The frame is the touch.* The reading is taken where the ball's path bends most from one frame to the next
+    (`contact_frame`), up to five frames before or three after the detected hit.
+  - *The outline is the paddle.* On that frame and one next to it, the fitted paddle drawn back into the picture must
+    cover the outline (overlap over union at least 0.5), the outline must start at the paddle hand, and its tip must be
+    within a paddle's length of the hand (`ok` from `fit_paddle`).
+  - *Which face struck the ball is known.* The one leading the swing (paddle hand's motion, ignored below 1.5 m/s) and
+    the one the ball left from; not always the one towards the camera. The hand's speed towards or away from the camera is
+    the body model's weakest part, so the answer must be the same with it halved or doubled. Hand and ball disagreeing
+    means no reading.
+  - *Which way the face is turned is known.* The outline fits two turns equally, so both are worked out. They must be within
+    20 degrees of each other, or the ball must pick one. The hand's pose does not count: it was already used to choose
+    the fitted turn.
+  - *Up is known.* Up from the floor fit and up from the players' own posture (head over ankles) must give readings within
+    10 degrees of each other; the reading uses the middle of the two.
+
+  `good` (a plain number) needs hand and ball both, the two turns within 20 degrees, and an outline at least 80 pixels long.
+  `likely` is shown as "about"; `range` as "between". Checked on drawn paddles of known angle, fitted and read end to end:
+  within 8 degrees close up, within 15 at the 40-pixel size of the broadcast clips. **Not checked against a real paddle held
+  at a known angle.** On the five saved real clips the reading is withheld on every hit, in each case because the outline at
+  contact is not the paddle (see "What has been checked").
 - **Paddle-hand path.** The centre of the paddle hand from the body model, lightly smoothed, in floor coordinates.
   Its speed is split into forward (the way the chest faces, averaged over the clip), right and up. Per hit: hand speed at
   contact, peak speed, and the swing's length and travel in each direction, measured back to where the hand was nearly still.
@@ -183,8 +219,15 @@ Checked on a handful of short clips of professional doubles (slow-motion broadca
 
 Not yet reliable:
 
-- **Paddle face angle on wide shots.** Paddles are about 40 pixels long there and the reading jumps by 20 degrees
-  or more around contact. It was believable on a close-up (9 degrees open on a low flat return).
+- **Paddle face angle.** Looked at frame by frame on the saved clips (0.7.1 review), the first 0.7.0 gave a number on
+  fits that did not match the picture: an overhead where the outline at contact was the hand, not the paddle ("about 9 open";
+  by eye upright to slightly closed); a backhand read four frames after the touch, with the outline at the touch on the
+  player's shorts ("about 31 open"); a forehand whose outline at contact had merged with the ball ("about 6 open"; by eye
+  near upright, so plausible); and a paddle hidden behind the body ("about 54 open", with the floor fit 44 degrees out).
+  All four are now withheld. Paddles there are 35 to 45 pixels long. No real clip has yet produced a reading that was
+  confirmed by eye, and none has been compared with a paddle held at a known angle.
+- **The floor fit, and so "up", from one player in a short clip.** It came out between 5 and -44 degrees for the same
+  broadcast camera. The face reading now cross-checks it; hand path directions and the 3D views still use it as is.
 - **Forehand or backhand on two-handed shots.** Reported as "side unclear".
 - **Court detection for other camera angles**, and the half of the court that is projected rather than fitted.
 - **Real-speed footage, other ball colours, dim gyms.** Untested.

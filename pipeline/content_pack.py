@@ -68,8 +68,10 @@ def find_hit_folders(job):
 def face_trustworthy(folder, hit):
     """Face angle is only quoted on a close-up, where the paddle outline is long enough to read."""
     pic = os.path.join(folder, "shots_from_picture.json")
+    if "face_confidence" in hit and hit["face_confidence"] not in ("good", "likely"):
+        return None                                   # the reading was withheld (0.7.0 on): never fall back to the older number
     face = hit.get("face_deg")
-    outline = hit.get("outline_len_px")
+    outline = hit.get("outline_len_px", hit.get("face_outline_px"))
     if os.path.exists(pic):
         try:
             rows = json.load(open(pic)).get("shots", [])
