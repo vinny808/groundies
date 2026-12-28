@@ -222,7 +222,7 @@ def merge(job):
         flt = "".join(f"[{i}:v]pad={Wm}:{Hm}:0:0:color=0x10141a,setsar=1[v{i}];" for i in range(len(parts)))
         flt += "".join(f"[v{i}]" for i in range(len(parts))) + f"concat=n={len(parts)}:v=1[o]"
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error"] + ins + ["-filter_complex", flt, "-map", "[o]", "-c:v", "libx264", "-preset", "veryfast",
-                        "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", f"{job}/reel.mp4"], check=True)
+                        "-crf", "20", "-g", "6", "-pix_fmt", "yuv420p", "-movflags", "+faststart", f"{job}/reel.mp4"], check=True)
     return rows
 
 

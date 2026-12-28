@@ -220,7 +220,7 @@ if __name__=='__main__':
         print(NAMES[q],'face change/frame: median',round(float(np.median(d)),1),'| fastest quarter',round(float(np.median(d[fast])),1),'| 90th pct',round(float(np.percentile(d,90)),1),'| max',round(float(d.max())),'| fastest frame',pk,'pitch around it',[round(float(v)) for v in pt[max(0,pk-4):pk+5]])
     sel=[int(T*0.2),int(T*0.5),int(T*0.8)] if not len(HITS) else ([max(0,int(HITS[0][0])-12),int(HITS[0][0]),min(T-1,int(HITS[0][0])+12)] if len(HITS)<3 else [int(h[0]) for h in HITS[:3]])
     import gc as _gc; del pad_big; _gc.collect()
-    p=subprocess.Popen(['ffmpeg','-y','-loglevel','error','-f','rawvideo','-pix_fmt','bgr24','-s',f'720x{1170+BARH(2*P+EX)}','-framerate','30','-i','-','-c:v','libx264','-pix_fmt','yuv420p','-crf','19','-movflags','+faststart',OUT],stdin=subprocess.PIPE); frames={}
+    p=subprocess.Popen(['ffmpeg','-y','-loglevel','error','-f','rawvideo','-pix_fmt','bgr24','-s',f'720x{1170+BARH(2*P+EX)}','-framerate','30','-i','-','-c:v','libx264','-pix_fmt','yuv420p','-crf','19','-g','6','-movflags','+faststart',OUT],stdin=subprocess.PIPE); frames={}
     with Pool(2,initializer=init) as pool:
         for q,bts in enumerate(pool.imap(draw,range(T),chunksize=4)):
             p.stdin.write(bts)
