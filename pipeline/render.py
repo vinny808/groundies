@@ -47,7 +47,7 @@ def prep():
         hipc=(Kw_[:,9]+Kw_[:,10])/2; sg=np.sign(np.einsum('ij,ij->i',Kw_[:,0]-hipc,fc)); sg[sg==0]=1; fwd_=np.median(fc*sg[:,None],axis=0); fwd_[1]=0; fwd_/=(np.linalg.norm(fwd_)+1e-9)   # the way the chest faces
         rgt_=np.array([fwd_[2],0,-fwd_[0]],np.float32)                                              # the player's right: up x forward in this frame
         hcomp=np.stack([vel@fwd_,vel@rgt_,vel[:,1]],1).astype(np.float32); hspeed=np.linalg.norm(vel,axis=1).astype(np.float32)
-        pad.append(dict(G=R['G'].astype(np.float32),A=R['A'].astype(np.float32),N=R['N'].astype(np.float32),Gw=Gw,Aw=Aw,Nw=Nw,pitch=pitch,speed=sp,measured=R['measured'],fits=R['ok'],pitch_free=R.get('pitch_free',pitch),
+        pad.append(dict(dom=np.array(R['dom']),kp=Kw_[:,[0,9,10]].astype(np.float32),G=R['G'].astype(np.float32),A=R['A'].astype(np.float32),N=R['N'].astype(np.float32),Gw=Gw,Aw=Aw,Nw=Nw,pitch=pitch,speed=sp,measured=R['measured'],fits=R['ok'],pitch_free=R.get('pitch_free',pitch),
                         hand=Hw,handc=Hc,hspeed=hspeed,hcomp=hcomp,hfwd=fwd_.astype(np.float32),hrgt=rgt_))
     B=Z['boxes'].reshape(-1,4); x0,y0,x1,y1=B[:,0].min(),B[:,1].min(),B[:,2].max(),B[:,3].max(); mx=0.06*(x1-x0)+20; x0-=mx; x1+=mx; y0-=mx; y1+=mx
     cw=max(x1-x0,(y1-y0)*16/9); ch=cw*9/16
@@ -114,7 +114,7 @@ def prep():
     for h_ in hits:
         m_=[q for q,(p_,_) in FACE.items() if p_==h_['player'] and abs(q-h_['frame'])<=3]
         ft.append(FACE[min(m_,key=lambda q:abs(q-h_['frame']))][1]['face_text'] if m_ else face_at(h_['player'],h_['frame'],np.array(h_['v_after'])-np.array(h_['v_before']))['face_text'] if fits[h_['player']] is not None else 'paddle not found')
-    np.savez(TMP+'/game_scene.npz',fps=np.array(FPS or 0.0),hlab=np.array(hl+['']),ftxt=np.array(ft+['']),bnc=np.array([b_['frame'] for b_ in evs if b_['kind']=='bounce'],int),crop=crop,gc=gc,ballS=Sb,Cm=np.array(Cm),hits=hf,faces=faces,WH=np.array([W,H]),focal=f,centre=centre,P=P,dist=dist,
+    np.savez(TMP+'/game_scene.npz',fps=np.array(FPS or 0.0),hlab=np.array(hl+['']),ftxt=np.array(ft+['']),bnc=np.array([b_['frame'] for b_ in evs if b_['kind']=='bounce'],int),crop=crop,gc=gc,ballS=Sb,Cm=np.array(Cm),hits=hf,faces=faces,WH=np.array([W,H]),focal=f,centre=centre,P=P,dist=dist,upb=(up_body@Mw.T).astype(np.float32),
              **{f'{k}{p}':pad[p][k] for p in range(P) if pad[p] for k in pad[p]},has=np.array([pad[p] is not None for p in range(P)]))
     np.save(TMP+'/gs_V.npy',V.astype(np.float32)); np.save(TMP+'/gs_Vw.npy',Vw.astype(np.float32)); np.save(TMP+'/gs_masks.npy',masks)
     cap=cv2.VideoCapture(CLIP); os.makedirs(TMP+'/gfr',exist_ok=True)
