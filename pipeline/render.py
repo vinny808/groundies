@@ -47,7 +47,7 @@ def prep():
         hipc=(Kw_[:,9]+Kw_[:,10])/2; sg=np.sign(np.einsum('ij,ij->i',Kw_[:,0]-hipc,fc)); sg[sg==0]=1; fwd_=np.median(fc*sg[:,None],axis=0); fwd_[1]=0; fwd_/=(np.linalg.norm(fwd_)+1e-9)   # the way the chest faces
         rgt_=np.array([fwd_[2],0,-fwd_[0]],np.float32)                                              # the player's right: up x forward in this frame
         hcomp=np.stack([vel@fwd_,vel@rgt_,vel[:,1]],1).astype(np.float32); hspeed=np.linalg.norm(vel,axis=1).astype(np.float32)
-        pad.append(dict(G=R['G'].astype(np.float32),A=R['A'].astype(np.float32),N=R['N'].astype(np.float32),Gw=Gw,Aw=Aw,Nw=Nw,pitch=pitch,speed=sp,measured=R['measured'],pitch_free=R.get('pitch_free',pitch),
+        pad.append(dict(G=R['G'].astype(np.float32),A=R['A'].astype(np.float32),N=R['N'].astype(np.float32),Gw=Gw,Aw=Aw,Nw=Nw,pitch=pitch,speed=sp,measured=R['measured'],fits=R['ok'],pitch_free=R.get('pitch_free',pitch),
                         hand=Hw,handc=Hc,hspeed=hspeed,hcomp=hcomp,hfwd=fwd_.astype(np.float32),hrgt=rgt_))
     B=Z['boxes'].reshape(-1,4); x0,y0,x1,y1=B[:,0].min(),B[:,1].min(),B[:,2].max(),B[:,3].max(); mx=0.06*(x1-x0)+20; x0-=mx; x1+=mx; y0-=mx; y1+=mx
     cw=max(x1-x0,(y1-y0)*16/9); ch=cw*9/16

@@ -98,6 +98,10 @@
 
   <div class="card hidden" id="resCard">
     <h2>Breakdown</h2>
+    <div class="stepper speeds hidden" id="which">
+      <button class="ghost on" data-which="video">Breakdown</button>
+      <button class="ghost" data-which="study">3D study: ten views</button>
+    </div>
     <video id="result" controls playsinline loop></video>
     <div class="stepper" id="stepper">
       <button class="ghost" id="fPrev" aria-label="Back one frame">&#9664;&#xFE0E; Frame</button>
@@ -137,7 +141,7 @@ const H = () => ({ "X-Access-Code": code });
 const show = (id, on=true) => $(id).classList.toggle("hidden", !on);
 const mode = () => document.querySelector("input[name=mode]:checked").value;
 const post = url => fetch(url, { method:"POST", headers:H() }).catch(()=>{});    // long calls; progress comes from status
-let lock = null, blob = null;
+let lock = null, blob = null, blobs = {}, cur = null;
 async function awake(on) {                         // stop the screen sleeping mid-job, where the browser supports it
   try { if (on && "wakeLock" in navigator && !lock) { lock = await navigator.wakeLock.request("screen"); lock.onrelease = () => lock = null; }
         if (!on && lock) { await lock.release(); lock = null; } } catch(e) {}
@@ -280,6 +284,8 @@ async function done(job, s) {
     blob = await v.blob();
     $("result").src = URL.createObjectURL(blob);
   }
+  blobs = { video: blob }; cur = job; show("which", !!m.study && !m.no_video);
+  $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o.dataset.which === "video"));
   const secs = Math.round((m.frames || 0) / 30);
   $("summary").textContent = m.mode === "hits"
     ? (m.hits ? m.hits + " hit" + (m.hits === 1 ? "" : "s") + " found in " + secs + " s of video" : "No hits were found in " + secs + " s of video")
@@ -318,6 +324,21 @@ function table(d, m) {
   if (missing) $("summary").textContent += " Speed is left blank where the ball's flight couldn't be measured reliably.";
   show("shotsWrap");
 }
+
+// Two videos of the same hits: the breakdown, and the 3D study (each hit from ten camera views). The study is only
+// fetched when asked for. Save and the frame buttons act on whichever is showing.
+$("which").querySelectorAll("button").forEach(b => b.onclick = async () => {
+  const w = b.dataset.which, job = cur;
+  if (!blobs[w]) {
+    b.disabled = true; $("frameMsg").textContent = "Loading the 3D study";
+    const v = await fetch("api/" + w + "/" + job, { headers:H() }).catch(() => null);
+    b.disabled = false;
+    if (!v || !v.ok || job !== cur) { $("frameMsg").textContent = "The 3D study could not be loaded."; return; }
+    blobs[w] = await v.blob();
+  }
+  blob = blobs[w]; $("result").src = URL.createObjectURL(blob);
+  $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o === b));
+});
 
 // Frame by frame. The breakdown video is always 30 frames a second; each step lands in the middle of a frame so the
 // player cannot round it to the one before or after.

@@ -233,3 +233,25 @@ Not yet reliable:
 - **Real-speed footage, other ball colours, dim gyms.** Untested.
 - **Cost.** About 0.3 to 0.6 GPU-seconds per player per frame for bodies; a 12-second, three-player clip took
   about 10 minutes of A10G time. Running bodies only around each hit would cut this several-fold.
+
+
+## 3D study (`study.py`, from 0.8.0)
+
+A second video of each hit, modelled on the look the owner is aiming for: the hit replayed in 3D from ten named camera
+views (orbit, front, front right, right side, rear right, rear, left side, ground level, overhead, hand close-up), at
+half speed with a hold on contact.
+
+    GROUNDIES_TMP=/tmp/scene python3 render.py D D/clip.mp4 D/breakdown.mp4      # leaves the 3D scene in /tmp/scene
+    python3 study.py out.mp4 /tmp/scene ["Name"] [/tmp/scene2 ["Name 2"]]        # two scenes: side by side, lined up at contact
+    STUDY_VIEWS=check python3 study.py out.mp4 /tmp/scene                        # one view from where the real camera stood: must match the video
+
+- **Body colours come from the video** (`skin`): each point of the body takes the pixels it lands on while it faces the
+  camera with nothing nearer in the way. About half the body is seen that way from one camera; the rest (the far side)
+  is filled from the nearest seen surface, so the back of a shirt is a guess that it matches the front.
+- **Ribbon**: the path of the paddle tip, coloured by speed. If the fitted paddle sits on its outline in fewer than 60%
+  of the swing's frames (`fits`, from `fit_paddle`'s `ok`), the ribbon follows the paddle hand instead and says so.
+  The paddle itself is drawn only in frames where it fits.
+- **Tip speed at contact** is shown only with a tip path and a known real frame rate.
+- The floor is a plain checker: court lines and the ball are not in the 3D scene yet.
+- In the app each hit's study is made in the finishing stage and joined into `study.mp4`
+  (`/api/study/{job}`; a switch above the video on the page).

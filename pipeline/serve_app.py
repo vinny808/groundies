@@ -487,6 +487,13 @@ def web():
                     scratch = f"/tmp/draw_{job}_{w['dir']}"    # the renderer's scratch files, kept apart from the other renders
                     subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]),
                                    capture_output=True, text=True, env=dict(env, GROUNDIES_TMP=scratch), cwd="/tmp")
+                    if os.path.exists(f"{scratch}/game_scene.npz") and not os.path.exists(f"{wd}/study.mp4"):
+                        # the same hit again as a 3D study from ten camera views, from what the renderer just worked out
+                        r = subprocess.run([sys.executable, f"{CODE_DIR}/study.py", f"{wd}/study_part.mp4", scratch], capture_output=True, text=True, env=env, cwd="/tmp", timeout=900)
+                        if r.returncode == 0 and os.path.exists(f"{wd}/study_part.mp4"):
+                            os.replace(f"{wd}/study_part.mp4", f"{wd}/study.mp4")
+                        else:
+                            open(f"{wd}/study_error.txt", "w").write((r.stderr or "")[-2000:])
                     shutil.rmtree(scratch, ignore_errors=True)
                 drawn[0] += 1
                 _write_status(job, step=f"Drawn {drawn[0]} of {len(hit_wins)} hits", pct=86 + int(11 * drawn[0] / max(1, len(hit_wins))))
@@ -498,10 +505,17 @@ def web():
             has_video = os.path.exists(f"{d}/reel.mp4")
             if has_video:
                 os.replace(f"{d}/reel.mp4", f"{d}/breakdown.mp4")
+            parts = [f"{d}/{w['dir']}/study.mp4" for w in hit_wins if os.path.exists(f"{d}/{w['dir']}/study.mp4")]
+            if parts:                                          # one study after another, in the order of the hits; same encoding, so no re-encode
+                open(f"{d}/study.txt", "w").write("".join(f"file '{x}'\n" for x in parts))
+                subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", f"{d}/study.txt", "-c", "copy", "-movflags", "+faststart", f"{d}/study_all.mp4"], capture_output=True)
+                if os.path.exists(f"{d}/study_all.mp4"):
+                    os.replace(f"{d}/study_all.mp4", f"{d}/study.mp4")
+            has_study = os.path.exists(f"{d}/study.mp4")
             st = _read_status(job)
             _write_status(job, state="done", step="Done", pct=100, finished=time.time(),
                           summary=dict(mode="hits", hits=len(hit_wins), candidates=len(p["windows"]), frames=p["video_frames"],
-                                       gpu_frames=p["gpu_frames"], gpu_seconds=st.get("gpu_seconds"), no_video=not has_video))
+                                       gpu_frames=p["gpu_frames"], gpu_seconds=st.get("gpu_seconds"), no_video=not has_video, study=has_study))
             return "done"
         _background(job, work, (f"{_urls()[0]}/api/check",), 7200)
         return {"state": "finishing"}
@@ -551,6 +565,14 @@ def web():
         if not os.path.exists(p):
             raise HTTPException(404, "Not ready")
         return JSONResponse(json.load(open(p)))
+
+    @api.get("/api/study/{job}")
+    def study(job: str, x_access_code: str = Header(None)):
+        need(job, x_access_code)
+        p = f"{JOBS}/{job}/study.mp4"
+        if not os.path.exists(p):
+            raise HTTPException(404, "Not ready")
+        return FileResponse(p, media_type="video/mp4", filename="groundies-3d-study.mp4")
 
     @api.get("/api/video/{job}")
     def video(job: str, x_access_code: str = Header(None)):
