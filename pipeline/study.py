@@ -583,18 +583,23 @@ def panel(S, view, k, hold, turn=None, D=None):
         c, a = cut; ih, iw = a.shape; y0, x0 = PH - ih - 34, 12
         sh = cv2.GaussianBlur(a, (0, 0), 5)[..., None] * 0.5; reg = img[y0:y0 + ih, x0:x0 + iw]; reg[:] = (reg * (1 - sh)).astype(np.uint8)   # a soft dark edge so it lifts off the floor
         reg = img[y0:y0 + ih, x0:x0 + iw]; reg[:] = (reg * (1 - a[..., None]) + c * a[..., None]).astype(np.uint8)
-        text(img, "from the video", x0, PH - 16, 0.4, (200, 200, 200))
+        text(img, "from the video", x0, PH - 16, 0.5, (215, 215, 215))
     # bottom right: what the line is, honestly, and what its colours mean
-    note = S.kind + " path" + ("" if S.fps > 0 else " | slow motion: no real speeds")
+    lines = [S.kind + " path"]                              # large enough to read on a phone, one thing a line
+    if S.fps <= 0:
+        lines.append("slow motion: no real speeds")
     if S.tip_seen and S.joined[S.a0:S.a1 + 1].any():
-        note += " | grey: paddle not seen, joined up"
-    elif not S.tip_seen:
-        note += " | paddle not clear enough to draw" if not shown else ""
-    wn = cv2.getTextSize(note, cv2.FONT_HERSHEY_SIMPLEX, 0.4, 1)[0][0]; text(img, note, PW - 14 - wn, PH - 16, 0.4, (200, 200, 200))
-    bar = ramp(np.linspace(0, 1, 80))[None].astype(np.uint8); img[PH - 44:PH - 38, PW - 146:PW - 66] = bar      # colours run from this swing's slowest to its fastest
-    text(img, "slowest", PW - 202, PH - 36, 0.4, (200, 200, 200)); text(img, "fastest", PW - 60, PH - 36, 0.4, (200, 200, 200))
+        lines.append("grey: paddle not seen, joined up")
+    elif not S.tip_seen and not shown:
+        lines.append("paddle not clear enough to draw")
     if S.relevelled:
-        text(img, "ground not found: stood upright from the player's stance", PW - 14 - cv2.getTextSize("ground not found: stood upright from the player's stance", cv2.FONT_HERSHEY_SIMPLEX, 0.4, 1)[0][0], PH - 56, 0.4, (200, 200, 200))
+        lines.append("ground not found: stood upright")
+    y = PH - 16 - 19 * (len(lines) - 1)
+    for ln in lines:
+        text(img, ln, PW - 14 - cv2.getTextSize(ln, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0][0], y, 0.5, (215, 215, 215)); y += 19
+    y = PH - 16 - 19 * len(lines) - 4                        # colours run from this swing's slowest to its fastest
+    img[y - 8:y - 2, PW - 150:PW - 70] = ramp(np.linspace(0, 1, 80))[None].astype(np.uint8)
+    text(img, "slowest", PW - 218, y, 0.5, (215, 215, 215)); text(img, "fastest", PW - 64, y, 0.5, (215, 215, 215))
     return img
 
 

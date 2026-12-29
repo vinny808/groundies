@@ -100,6 +100,44 @@ class ShareOut(unittest.TestCase):
         self.assertEqual(len(reports), n)
 
 
+class JoinStudies(unittest.TestCase):
+    """The hits' 3D studies joined into one video; anything wrong and the page is told there is no study."""
+    def setUp(self):
+        import tempfile
+        self.d = tempfile.mkdtemp(prefix="join_test_")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def clip(self, name, seconds):
+        import subprocess
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc=size=160x120:rate=30:duration={seconds}", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                        "-crf", "20", "-g", "6", "-movflags", "+faststart", f"{self.d}/{name}"], check=True)
+        return f"{self.d}/{name}"
+
+    def frames(self, path):
+        import cv2
+        cap = cv2.VideoCapture(path); n = 0
+        while cap.read()[0]:
+            n += 1
+        return n
+
+    def test_joined_in_order_and_whole(self):
+        a, b = self.clip("a.mp4", 1), self.clip("it's b.mp4", 2)
+        self.assertTrue(SA._join_studies(self.d, [a, f"{self.d}/missing.mp4", b])); self.assertEqual(self.frames(f"{self.d}/study.mp4"), 90)
+        self.assertFalse(os.path.exists(f"{self.d}/study_all.mp4"))
+
+    def test_none_made_means_no_study(self):
+        open(f"{self.d}/study.mp4", "w").write("left over from before")
+        self.assertFalse(SA._join_studies(self.d, [f"{self.d}/missing.mp4"])); self.assertFalse(os.path.exists(f"{self.d}/study.mp4"))
+
+    def test_a_part_that_does_not_play_is_left_out(self):
+        a = self.clip("a.mp4", 1); open(f"{self.d}/bad.mp4", "wb").write(b"not a video" * 200)
+        self.assertTrue(SA._join_studies(self.d, [f"{self.d}/bad.mp4", a])); self.assertEqual(self.frames(f"{self.d}/study.mp4"), 30)
+        os.remove(a); self.assertFalse(SA._join_studies(self.d, [f"{self.d}/bad.mp4"])); self.assertFalse(os.path.exists(f"{self.d}/study.mp4"))
+
+
 class Window(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.jobs = mock.patch.object(SA, "JOBS", self.tmp.name); self.jobs.start()

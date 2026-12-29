@@ -235,23 +235,47 @@ Not yet reliable:
   about 10 minutes of A10G time. Running bodies only around each hit would cut this several-fold.
 
 
-## 3D study (`study.py`, from 0.8.0)
+## 3D study (`study.py`, from 0.8.0; reviewed and tightened in 0.8.1)
 
 A second video of each hit, modelled on the look the owner is aiming for: the hit replayed in 3D from ten named camera
 views (orbit, front, front right, right side, rear right, rear, left side, ground level, overhead, hand close-up), at
-half speed with a hold on contact.
+half speed with a hold on contact. About 25 seconds of computing per hit on two CPUs (`STUDY_PROCS`, default 2).
 
     GROUNDIES_TMP=/tmp/scene python3 render.py D D/clip.mp4 D/breakdown.mp4      # leaves the 3D scene in /tmp/scene
-    python3 study.py out.mp4 /tmp/scene ["Name"] [/tmp/scene2 ["Name 2"]]        # two scenes: side by side, lined up at contact
+    python3 study.py out.mp4 /tmp/scene ["Name"] [/tmp/scene2 ["Name 2"]]        # two scenes: side by side, lined up at contact, same scale
     STUDY_VIEWS=check python3 study.py out.mp4 /tmp/scene                        # one view from where the real camera stood: must match the video
+    python3 -m unittest test_study                                               # made-up scenes; no footage needed
 
+What is on screen, and what each thing is allowed to claim:
+
+- **View names** are the player's own sides. Forward is the way the hips face during this swing (head and hips from
+  `render.py`'s `kp`, worked out in `study.facing`), not the way the hand travels and not the whole clip's average.
+  Nothing is mirrored: the scene refuses to load if the 3D and the video disagree in handedness.
 - **Body colours come from the video** (`skin`): each point of the body takes the pixels it lands on while it faces the
-  camera with nothing nearer in the way. About half the body is seen that way from one camera; the rest (the far side)
-  is filled from the nearest seen surface, so the back of a shirt is a guess that it matches the front.
-- **Ribbon**: the path of the paddle tip, coloured by speed. If the fitted paddle sits on its outline in fewer than 60%
-  of the swing's frames (`fits`, from `fit_paddle`'s `ok`), the ribbon follows the paddle hand instead and says so.
-  The paddle itself is drawn only in frames where it fits.
-- **Tip speed at contact** is shown only with a tip path and a known real frame rate.
-- The floor is a plain checker: court lines and the ball are not in the 3D scene yet.
-- In the app each hit's study is made in the finishing stage and joined into `study.mp4`
-  (`/api/study/{job}`; a switch above the video on the page).
+  camera, with no nearer part of itself, no other reconstructed player and no paddle outline over it. Frames from the
+  whole clip are used and a point keeps only the colours that agree with its middle value, so a ball or a passer-by
+  in front for a minority of frames is thrown out. About half the body is ever seen; the far side takes the colour of
+  the seen surface straight in front of it (within a limb's thickness), and what is left is spread along the surface.
+  **Known wrong:** a person the 3D knows nothing about who stands in front for most of the frames a patch is visible
+  still gets painted on (there is no outline of the player to test against), and faces are a blur at this size.
+- **Ribbon**: the path of the paddle tip, coloured from this swing's slowest to its fastest (the colours are not a
+  speed scale shared between players). The tip is taken from the fitted paddle only in frames where it fitted its
+  outline (`fits`); between those the tip's place relative to the hand is carried across and that stretch is drawn
+  thin and grey. If fewer than 60% of the swing's frames fitted, or any gap is longer than 6 frames, the ribbon
+  follows the paddle hand instead and the words on screen say "hand path", captions included. The ribbon goes
+  behind the body where it is behind it. The paddle itself is drawn only in frames where it fitted.
+- **Tip speed at contact** needs a real frame rate, a tip path, and a fitted paddle in the frame before, at and after
+  contact. It is half the distance between the frame before and the frame after, from positions as measured, not from
+  the smoothed line (that read 26% low on a made-up 31 mph arc). It has not been checked against a radar or any
+  real-speed footage with a clean paddle fit.
+- **The ground**: `render.py` fits the floor to the lowest points of the bodies; with one player in a short clip that
+  can be 40 degrees out, which made the player lean in every view. `render.py` now also saves the players' own up
+  (`upb`); when the two differ by more than 25 degrees the world is stood upright on the player's own up and the video
+  says "ground not found: stood upright". The floor's colour is the video's own near the feet; the faint lines are
+  one metre apart and are not court lines. No ball, net or court in the 3D scene.
+- **Inset**: the real player cut out of the video with the 3D body's own outline (plus the paddle outline), following
+  the player. Where another person overlaps the player, that person shows inside the cut-out.
+- In the app each hit's study is made in the finishing stage after its breakdown and joined into `study.mp4`
+  (`/api/study/{job}`; a switch above the video on the page; Save uses the name of whichever video is showing). A
+  study that fails or runs over 300 seconds is left out and never costs the breakdown; parts that do not play are
+  dropped before joining. This path has been exercised with tests and a stand-in server, not yet on Modal.
