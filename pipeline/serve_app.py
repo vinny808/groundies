@@ -231,7 +231,7 @@ def _window(job, k, g, strict=False):
         try:
             prm = json.load(open(f"{d}/params.json")) if os.path.exists(f"{d}/params.json") else {}
             more = dict(pick=dict(img=f"{d}/who.png", x=prm["who"][0], y=prm["who"][1])) if prm.get("who") and os.path.exists(f"{d}/who.png") else {}
-            g.run_core(wd, many, focus=tuple(w["focus"]) if w.get("focus") else None, **more)     # pick: only this player's hits
+            g.run_core(wd, many, focus=tuple(w["focus"]) if w.get("focus") else None, **(dict(more, anyone=True) if many > 1 else more))     # pick: only this player's hits
             os.replace(f"{wd}/out/shot.npz", f"{wd}/shot.npz")
         except Exception as e:
             not_a_hit = isinstance(e, RuntimeError) and str(e).startswith("no player")
