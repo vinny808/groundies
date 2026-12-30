@@ -20,6 +20,13 @@
   button.ghost { background:transparent; color:var(--text); border:1px solid var(--line); font-weight:600; }
   button:disabled { opacity:.45; }
   video { width:100%; border-radius:10px; background:#000; display:block; }
+  .wheel { position:relative; height:54px; margin-top:10px; border-radius:10px; border:1px solid #2a3340; cursor:grab; touch-action:pan-y; user-select:none; -webkit-user-select:none; overflow:hidden;
+           background-color:#161c24; background-image:repeating-linear-gradient(90deg, rgba(255,255,255,.55) 0 2px, transparent 2px 60px), repeating-linear-gradient(90deg, rgba(255,255,255,.22) 0 1px, transparent 1px 12px); background-position:0 0, 0 0; }
+  .wheel:active { cursor:grabbing; }
+  .wheel::before, .wheel::after { content:""; position:absolute; top:0; bottom:0; width:22%; pointer-events:none; }
+  .wheel::before { left:0; background:linear-gradient(90deg, #10141a, transparent); }
+  .wheel::after { right:0; background:linear-gradient(270deg, #10141a, transparent); }
+  .wheel .mark { position:absolute; left:50%; top:4px; bottom:4px; width:3px; margin-left:-1.5px; border-radius:2px; background:var(--accent); pointer-events:none; }
   .stepper { display:flex; gap:8px; margin-top:10px; }
   .stepper button { flex:1; margin:0; padding:12px 4px; font-size:16px; touch-action:manipulation; user-select:none; -webkit-user-select:none; }
   .speeds button { padding:8px 4px; font-size:14px; }
@@ -113,15 +120,14 @@
     <div id="viewer" class="hidden">
       <canvas id="v3d" style="width:100%; aspect-ratio:1/1; border-radius:10px; background:#10141a; display:block; touch-action:none;"></canvas>
       <div class="stepper"><button class="ghost" id="vPrevSw">&#9664;&#xFE0E; Swing</button><button class="ghost" id="vPlay">Pause</button><button class="ghost" id="vNextSw">Swing &#9654;&#xFE0E;</button></div>
-      <input type="range" id="vScrub" min="0" max="1" value="0" step="1" style="width:100%; margin-top:10px;" aria-label="Move through the swing">
+      <div class="wheel" id="vWheel" role="slider" tabindex="0" aria-label="Drag to move through the swing"><div class="mark"></div></div>
       <div class="stepper speeds" id="vViews"><button class="ghost" data-v="front">Front</button><button class="ghost" data-v="side">Side</button><button class="ghost" data-v="back">Back</button><button class="ghost" data-v="top">Top</button><button class="ghost" data-v="hand">Hand</button></div>
       <div id="vMsg" class="msg dim">Drag to turn. Pinch or scroll to zoom. Two fingers to slide.</div>
     </div>
     <video id="result" controls playsinline loop></video>
-    <div class="stepper" id="stepper">
-      <button class="ghost" id="fPrev" aria-label="Back one frame">&#9664;&#xFE0E; Frame</button>
-      <button class="ghost" id="fPlay" aria-label="Play or pause">Play</button>
-      <button class="ghost" id="fNext" aria-label="Forward one frame">Frame &#9654;&#xFE0E;</button>
+    <div id="stepper">
+      <div class="wheel" id="fWheel" role="slider" tabindex="0" aria-label="Drag to move frame by frame"><div class="mark"></div></div>
+      <div class="stepper"><button class="ghost" id="fPlay" aria-label="Play or pause">Play</button></div>
     </div>
     <div class="stepper speeds" id="speeds">
       <button class="ghost" data-rate="0.1">1/10</button>
@@ -129,7 +135,7 @@
       <button class="ghost" data-rate="0.5">1/2</button>
       <button class="ghost on" data-rate="1">Full speed</button>
     </div>
-    <div id="frameMsg" class="msg dim">Tap Frame to move one frame at a time. Hold it to keep stepping.</div>
+    <div id="frameMsg" class="msg dim">Drag the wheel to move frame by frame.</div>
     <button class="ghost" id="save">Save to your phone</button>
     <div id="saveMsg" class="msg dim"></div>
     <div id="summary" class="msg dim"></div>
@@ -430,7 +436,7 @@ $("which").querySelectorAll("button").forEach(b => b.onclick = async () => {
   }
   if (mine !== tapNo || job !== cur) return;
   blob = blobs[w]; showing = w; $("result").src = urls[w];
-  $("frameMsg").textContent = "Tap Frame to move one frame at a time. Hold it to keep stepping.";
+  $("frameMsg").textContent = "Drag the wheel to move frame by frame.";
   $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o === b));
 });
 
@@ -491,7 +497,7 @@ function draw3() {
   V3.r.render(h.scene, V3.cam);
 }
 function setFrame3(f) {
-  const h = V3.h; if (!h) return; V3.f = Math.max(0, Math.min(h.frames - 1, f)); frame3(h, Math.round(V3.f)); $("vScrub").value = Math.round(V3.f);
+  const h = V3.h; if (!h) return; V3.f = Math.max(0, Math.min(h.frames - 1, f)); frame3(h, Math.round(V3.f));
   const at = Math.round(V3.f) === h.hit ? " \u00b7 contact" : "";
   $("vMsg").textContent = "Swing " + (V3.k + 1) + " of " + V3.n + " \u00b7 frame " + (Math.round(V3.f) + 1) + " of " + h.frames + at + " \u00b7 line: " + h.ribbon + " path" + (h.paddle[Math.round(V3.f)] ? "" : " \u00b7 paddle not clear here, not drawn");
   draw3();
@@ -513,11 +519,10 @@ async function openSwing(job, k) {
     try { const h = parseScene(buf); build3(h); V3.cache[V3.k] = h; } catch(e) { $("vMsg").textContent = "That swing could not be shown on this device."; return; }
     Object.keys(V3.cache).forEach(q => { if (Math.abs(q - V3.k) > 1) { const o = V3.cache[q]; o.mesh.geometry.dispose(); o.rib.geometry.dispose(); o.pad.geometry.dispose(); delete V3.cache[q]; } });   // a phone cannot hold many
   }
-  V3.h = V3.cache[V3.k]; V3.ty = V3.h.height * 0.55; $("vScrub").max = V3.h.frames - 1; setFrame3(0); play3(true);
+  V3.h = V3.cache[V3.k]; V3.ty = V3.h.height * 0.55; setFrame3(0); play3(true);
 }
 $("vPrevSw").onclick = () => openSwing(cur, V3.k - 1); $("vNextSw").onclick = () => openSwing(cur, V3.k + 1);
 $("vPlay").onclick = () => play3(!V3.playing);
-$("vScrub").oninput = e => { play3(false); setFrame3(+e.target.value); };
 $("vViews").querySelectorAll("button").forEach(b => b.onclick = () => {
   const h = V3.h; if (!h) return; const v = b.dataset.v; V3.tx = 0; V3.tz = 0; V3.ty = h.height * 0.55; V3.dist = Math.max(3.2, h.height * 2.6);
   if (v === "front") { V3.az = 0; V3.el = 0.12; } else if (v === "side") { V3.az = Math.PI / 2; V3.el = 0.12; } else if (v === "back") { V3.az = Math.PI; V3.el = 0.15; }
@@ -559,16 +564,38 @@ function stepFrame(d) {
   if (k === frameOf(v)) return showFrame();           // already on the first or last frame: seeking again would loop round
   v.currentTime = (k + 0.5) * FRAME; showFrame();
 }
-function holdToStep(id, d) {                          // one step on a tap; keeps stepping while held
-  let timer = null, wait = null;
-  const stop = () => { clearTimeout(wait); clearInterval(timer); wait = timer = null; };
-  const b = $(id);
-  b.addEventListener("pointerdown", e => { e.preventDefault(); stop(); stepFrame(d); wait = setTimeout(() => { timer = setInterval(() => stepFrame(d), 120); }, 400); });
-  ["pointerup", "pointerleave", "pointercancel"].forEach(n => b.addEventListener(n, stop));
-  b.addEventListener("contextmenu", e => e.preventDefault());
-  b.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); stepFrame(d); } });
+// A wheel to drag: every 12 pixels is one frame, the ticks slide with the finger, and a flick keeps it rolling for a moment.
+// step(n) is asked to move n frames (n can be negative) and says how many it really moved (0 at either end).
+const TICK = 12;
+function makeWheel(el, step) {
+  let x0 = null, acc = 0, off = 0, vel = 0, tLast = 0, roll = null;
+  const shift = px => { off = (off + px) % 60; el.style.backgroundPosition = off + "px 0, " + (off % 12) + "px 0"; };
+  let blocked = false;                                  // at the first or last frame the strip stops sliding
+  const feed = dx => {                                  // dragging right goes back in time, like pulling a film strip
+    acc += dx; const n = Math.trunc(acc / TICK);
+    if (n) { acc -= n * TICK; blocked = step(-n) === 0; }
+    if (!blocked) shift(dx);
+    return !blocked;
+  };
+  const stop = () => { if (roll) cancelAnimationFrame(roll); roll = null; };
+  el.addEventListener("pointerdown", e => { stop(); el.setPointerCapture(e.pointerId); x0 = e.clientX; acc = 0; vel = 0; tLast = e.timeStamp; });
+  el.addEventListener("pointermove", e => {
+    if (x0 == null) return; const dx = e.clientX - x0; x0 = e.clientX; const dt = Math.max(1, e.timeStamp - tLast); tLast = e.timeStamp;
+    vel = 0.7 * vel + 0.3 * (dx / dt); feed(dx);
+  });
+  const up = e => {
+    if (x0 == null) return; x0 = null;
+    if (Math.abs(vel) < 0.35 || e.timeStamp - tLast > 80) return;       // a slow release, or a pause before letting go, stops dead: this is for landing on an exact frame
+    let last = performance.now();
+    const run = t => { const dt = t - last; last = t; vel *= Math.pow(0.992, dt); if (Math.abs(vel) < 0.05 || !feed(vel * dt)) { roll = null; return; } roll = requestAnimationFrame(run); };
+    roll = requestAnimationFrame(run);
+  };
+  ["pointerup", "pointercancel"].forEach(n => el.addEventListener(n, up));
+  el.addEventListener("wheel", e => { e.preventDefault(); stop(); feed(-(Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * 0.5); }, { passive:false });
+  el.addEventListener("keydown", e => { if (e.key === "ArrowLeft") { e.preventDefault(); feed(TICK); } if (e.key === "ArrowRight") { e.preventDefault(); feed(-TICK); } });
 }
-holdToStep("fPrev", -1); holdToStep("fNext", 1);
+makeWheel($("fWheel"), n => { const v = $("result"); if (!v.duration) return 0; const a = frameOf(v); stepFrame(n); return frameOf(v) - a; });
+makeWheel($("vWheel"), n => { if (!V3.h) return 0; play3(false); const a = Math.round(V3.f); setFrame3(a + n); return Math.round(V3.f) - a; });
 $("fPlay").onclick = () => { const v = $("result"); if (v.paused) v.play(); else v.pause(); };
 ["timeupdate", "seeked", "play", "pause", "loadedmetadata"].forEach(n => $("result").addEventListener(n, showFrame));
 $("speeds").querySelectorAll("button").forEach(b => b.onclick = () => {
