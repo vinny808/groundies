@@ -54,6 +54,23 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
                     near = True
         if not near:
             raise RuntimeError("no player near the ball")
+    def tapped_look():
+        """What the tapped player looks like, worked out once per job; False if the tap was not on a player."""
+        import who
+        key = ("who", pick["img"], pick["x"], pick["y"])
+        if key not in _M:                           # what the tapped player looks like, worked out once per job
+            im = cv2.imread(pick["img"]); _M[key] = False
+            if im is not None:
+                inst = det(im)["instances"].to("cpu"); ok_ = (inst.pred_classes.numpy() == 0) & (inst.scores.numpy() > 0.5)
+                pb = inst.pred_boxes.tensor.numpy()[ok_]
+                kq = who.tapped(pb, pick["x"] * im.shape[1], pick["y"] * im.shape[0])
+                if kq is not None:
+                    _M[key] = who.look(im, pb[kq])
+        return _M[key]
+    if pick is not None and focus is None:      # scouting: without a player under the tap there is nobody to follow,
+        ref0 = tapped_look()                    # so say so before the costly look at every frame
+        if ref0 is None or ref0 is False:
+            raise RuntimeError("no player: the tap was not on a player")
     people, rackets = [], []
     for fr in frames:
         inst = det(fr)["instances"].to("cpu")
@@ -104,19 +121,6 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
         tr["racket_frac"] = nr / len(tr["boxes"])
         cand.append((h * wd, tr))
     with_r = sorted([c for c in cand if c[1]["racket_frac"] >= 0.15], key=lambda c: -c[0])
-    def tapped_look():
-        """What the tapped player looks like, worked out once per job; False if the tap was not on a player."""
-        import who
-        key = ("who", pick["img"], pick["x"], pick["y"])
-        if key not in _M:                           # what the tapped player looks like, worked out once per job
-            im = cv2.imread(pick["img"]); _M[key] = False
-            if im is not None:
-                inst = det(im)["instances"].to("cpu"); ok_ = (inst.pred_classes.numpy() == 0) & (inst.scores.numpy() > 0.5)
-                pb = inst.pred_boxes.tensor.numpy()[ok_]
-                kq = who.tapped(pb, pick["x"] * im.shape[1], pick["y"] * im.shape[0])
-                if kq is not None:
-                    _M[key] = who.look(im, pb[kq])
-        return _M[key]
     if focus is not None:
         ff, fx, fy = focus
         pool = with_r or sorted(cand, key=lambda c: -c[0])

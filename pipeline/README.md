@@ -283,25 +283,65 @@ What is on screen, and what each thing is allowed to claim:
 ## Choosing which player to follow (from 0.9.0)
 
 In whole-video mode the page lets the user freeze a frame and tap one player. The tap travels with the upload
-(`who_x`, `who_y` as shares of the picture, `who_t` seconds into the chosen stretch); the still is saved as `who.png`.
-On the GPU the tapped player is described by the colours of their shirt and shorts (`who.py`), and at each possible hit
-the people near the ball are compared with that description. A hit is kept only if the tapped player is the one at
-the ball; otherwise it is skipped as "no player: this hit was not by the player you chose".
-Limits: players dressed alike cannot be told apart, so no one is chosen and the hit is skipped; if the tap misses
-every player the job falls back to following whoever is at the ball. Threshold set from one real clip.
+(`who_x`, `who_y` as shares of the picture, `who_t` seconds into the chosen stretch); the still is saved as `who.png`,
+read with OpenCV like every frame it is later compared with. On the GPU the person under the tap is found
+(`who.tapped`) and described by the colours of their shirt and shorts (`who.look`).
+
+- **Which person the tap is on**: the box whose middle the tap is nearest to, in that box's own half widths and
+  heights. Until 0.10.1 it was the smallest box holding the tap, and on the owner's drill clip (near player with the
+  far player behind his shoulders) 9% of taps on the near player's body picked the far player; now 2%, all of them
+  taps at shoulder height where the far player really is as near. Tap the middle of the body.
+- **A tap from outside the stretch** (the stretch was moved after the tap) is refused by the page at Analyze, and by
+  the server (`_who_frame`) with a plain error, rather than quietly using another frame.
+- **A tap on nobody**: every scouting piece is turned away before the costly work, nothing is analysed, and the
+  page says that no person was found under the tap. (Up to 0.10.0 this README
+  said it fell back to "whoever is at the ball"; with swing-finding it did not, it reported no hits without a reason.)
+- Limits: players dressed alike cannot be told apart, so no one is chosen. A small far player is recognised less
+  often: on the one clip, the near player (as the tapped one) was picked out in 407 of 436 frames looked at and
+  nobody in most of the rest; the far player, as the tapped one, in only 198 to 279 of 436, never the wrong person.
+  `SAME_MIN` and `MARGIN` come from that one clip.
 
 ## Hits from the tapped player's swing (from 0.10.0)
 
 When a player is tapped, hits are no longer looked for in the ball's path (loose balls on a court fool the ball
-tracker). Instead (`hits_first.plan(scout=True)`, `swing_plan`, `find_swings`; checks in `test_swings.py`):
+tracker). Instead (`hits_first.plan(scout=True)`, `wrist_speeds`, `find_swings`, `swing_clips`, `swing_plan`; checks
+in `test_swings.py`):
 
 1. **Scout.** The stretch is cut into 4-second pieces at every other frame, and the GPUs follow the tapped player
-   through each (`gpu_core` with `pick` and no ball point).
-2. **Swings.** Both wrists' speed relative to the hips is read from the body model; the faster hand is taken as the
-   paddle hand. A swing is a peak at least half as fast as the clip's own fast swings and, on real-speed video, at
-   least 2.5 m/s. Slow motion has no known speeds, so only the first rule applies there.
-3. **Clips.** A clip is cut round each swing (neighbours share one up to 200 frames) and analysed as before, with
-   the swing frames passed on as hints. `shots.py` still decides whether each is a hit, from the ball at the paddle.
+   through each (`gpu_core` with `pick` and no ball point). A piece where the player is not recognised is lost, with
+   any swing in it; the result says in how many pieces the player was followed.
+2. **Swings.** Both wrists' speed relative to the hips is read from the body model, over the pieces joined together
+   (from 0.10.1; before, each piece was read on its own and a soft swing at the join of two pieces was lost). At each
+   moment the faster wrist counts. A swing is a peak at least 0.4 of the clip's own fast swings (the middle one of
+   its three fastest peaks) and, on real-speed video, at least `SWING_MIN` = 1.5 m/s. Slow motion has no known
+   speeds, so only the first rule applies there. Both numbers are guesses from one clip.
+3. **Clips.** A clip is cut round each swing (neighbours share one up to 200 frames; no two clips share a frame, so
+   a hit cannot be found twice) and analysed as before, with the swing frames passed on as hints. `shots.py` still
+   decides whether each is a hit, from the ball at the paddle.
+4. **Every swing is reported** (from 0.10.1; `swing_report`, the `swings` list in the job's `shots.json`). A swing
+   with the ball seen at the paddle is a hit, in the table and the video. Any other is listed on the page as "Swing,
+   no hit confirmed" with the reason (ball not seen at the paddle, or the clip was set aside and why). They get no
+   video yet: the breakdown is drawn from hits only.
 
-Costs roughly half as much GPU again for the scouting. A swing with no ball seen at the paddle (a shadow swing, or
-the ball tracker on the wrong ball) is still not reported as a hit.
+Between the two rounds the first GPU saves its files and reloads the Volume to see the other GPUs' scouting
+(`_take_in_others`): tried up to four times, and any piece still without a result is done on the first GPU rather
+than planned around. This path has unit tests with a stand-in Volume; it has not been confirmed on Modal.
+
+**How good it is, on the one clip checked** (43 s drill, counted by eye by a reviewer from contact sheets): 12 real
+hits by the near player (11 fed-ball strokes and one backhand flick of a loose ball). The 16 swing frames found
+before 0.10.1 hold 10 of the 12; a dink at about 19.1 s and the backhand at about 35.4 s were missed. Three more
+are him handling a loose ball with the paddle, which is contact but not a stroke (flicking a scooped ball up at
+33.0 s, catching it at 36.8 s, bumping it at 37.5 s). Three are no contact at all (standing at 5.0 s and 5.9 s,
+reaching down for a ball at 31.9 s). So expect soft shots to be missed now and then and some non-hits to be
+listed as swings. The swing rule itself was not changed in 0.10.1: there is no saved body data for this clip to
+tune it on, and changing it blind would be another guess.
+
+**Cost.** Scouting is half the video's frames on the GPU whatever happens; the swings' clips then add at most the
+whole video again, so GPU frames are bounded at about 1.5 times the video's (about 8,100 for the 180 s limit).
+The page's cost note for a followed player is an estimate from "about one GPU-second a frame", not a measurement.
+The only measured run (before swing-finding) took 22.7 minutes for 43 s.
+
+Known gaps, not fixed: no video for a swing without a confirmed hit; the breakdown video takes its hits from the
+ball's change of path only (`render.py`), so a hit that `shots.py` confirmed by "ball at paddle" is in the table but
+may not be marked in the video; a late scouting request to an extra GPU is refused once the plan has changed, but
+only if it starts after the change.

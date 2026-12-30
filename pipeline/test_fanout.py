@@ -183,5 +183,88 @@ class Window(unittest.TestCase):
         self.assertTrue(os.path.exists(f"{self.d}/w00/skip.txt")); self.assertIn("CUDA out of memory", open(f"{self.d}/error.txt").read())
 
 
+class BetweenRounds(unittest.TestCase):
+    """A followed player: the hand-over from the scouting round to the swings' clips (serve_app helpers; Modal's
+    Volume is a stand-in whose reload is what makes the other GPUs' files appear)."""
+    def setUp(self):
+        self.d = tempfile.mkdtemp(); self.p = dict(scout=True, windows=[dict(dir=f"s{k:02d}") for k in range(4)])
+        for w in self.p["windows"]:
+            os.makedirs(f"{self.d}/{w['dir']}")
+        open(f"{self.d}/s00/shot.npz", "w").write("x")                     # done on this GPU
+
+    def volume(self, appear, refuse=0):
+        calls = dict(commit=0, reload=0, order=[])
+        def commit():
+            calls["commit"] += 1; calls["order"].append("commit")
+        def reload():
+            calls["reload"] += 1; calls["order"].append("reload")
+            if calls["reload"] <= refuse:
+                raise RuntimeError("there are open files")
+            for name in appear:
+                open(f"{self.d}/{name}", "w").write("x")
+        return mock.patch.object(SA, "data", mock.Mock(commit=commit, reload=reload)), calls
+
+    def test_other_gpus_results_are_taken_in_saving_first(self):
+        vol, calls = self.volume(["s01/shot.npz", "s02/skip.txt", "s03/shot.npz"])
+        with vol:
+            self.assertEqual(SA._take_in_others(self.p, self.d, wait=0), [])
+        self.assertEqual(calls["order"], ["commit", "reload"])
+
+    def test_a_refused_reload_is_tried_again(self):
+        vol, calls = self.volume(["s01/shot.npz", "s02/skip.txt", "s03/shot.npz"], refuse=2)
+        with vol:
+            self.assertEqual(SA._take_in_others(self.p, self.d, wait=0), [])
+        self.assertEqual(calls["reload"], 3); self.assertIn("open files", open(f"{self.d}/error.txt").read())
+
+    def test_pieces_that_never_arrive_are_handed_back_to_be_done_here(self):
+        vol, calls = self.volume(["s01/shot.npz"])
+        with vol:
+            self.assertEqual(SA._take_in_others(self.p, self.d, tries=3, wait=0), [2, 3])
+        self.assertEqual(calls["reload"], 3)
+
+    def test_the_locks_are_free_again_afterwards(self):
+        vol, _ = self.volume([], refuse=9)
+        with vol:
+            SA._take_in_others(self.p, self.d, tries=2, wait=0)
+        self.assertTrue(SA._GPU.acquire(blocking=False)); SA._GPU.release()
+        self.assertTrue(SA._LOCK.acquire(blocking=False)); SA._LOCK.release()
+
+    def test_the_bar_never_runs_backwards_between_the_rounds(self):
+        seen = [SA._hits_progress(dict(scout=True), 0, c, 11, 1)[1] for c in range(12)]
+        seen += [SA._hits_progress(dict(scouted=True), 0, c, 6, 1)[1] for c in range(7)]
+        self.assertEqual(seen, sorted(seen)); self.assertEqual((seen[0], seen[11], seen[12], seen[-1]), (25, 45, 45, 75))
+        self.assertEqual(SA._hits_progress(dict(scout=True), 2, 3, 11, 4)[0], "Following your player: 5 of 11 pieces of the video on 4 GPUs")
+        self.assertEqual(SA._hits_progress(dict(scouted=True), 0, 1, 6, 1)[0], "Analysed 1 of 6 clips of your player's swings")
+        self.assertEqual(SA._hits_progress(dict(), 0, 1, 6, 1), ("Analysed 1 of 6 possible hits", 33))
+
+
+class Tapped(unittest.TestCase):
+    def test_the_tapped_frame(self):
+        self.assertEqual(SA._who_frame(0.0, 900), 0); self.assertEqual(SA._who_frame(2.5, 900), 75)
+        self.assertEqual(SA._who_frame(-3, 900), 0)
+        self.assertEqual(SA._who_frame(29.97, 900), 899)               # the very end
+        self.assertEqual(SA._who_frame(30.3, 900), 899)                # a frame or two past it: the last frame
+
+    def test_a_tap_from_outside_the_stretch_is_refused(self):
+        self.assertIsNone(SA._who_frame(31.0, 900)); self.assertIsNone(SA._who_frame(120.0, 900))
+
+
+class Counts(unittest.TestCase):
+    def test_hits_are_counted_from_the_table_not_from_clips(self):
+        d = tempfile.mkdtemp(); p = dict(windows=[dict(hits=[10, 60, 110]), dict(hits=[300])])
+        json.dump(dict(events=[dict(event="hit"), dict(event="hit"), dict(event="bounce"), dict(event="hit")]), open(f"{d}/shots.json", "w"))
+        self.assertEqual(SA._result_counts(d, p), dict(hits=3, candidates=4))           # three hits, though only two clips
+
+    def test_a_followed_player_gets_the_swing_counts(self):
+        d = tempfile.mkdtemp(); p = dict(scouted=True, windows=[dict(hits=[10, 60]), dict(hits=[300])])
+        json.dump(dict(events=[dict(event="hit")], swings=[dict(hit=True), dict(hit=False, why="ball not seen at the paddle"), dict(hit=False)],
+                       followed=dict(pieces=11, with_player=10, missed={"no player: the player you chose is not in this stretch": 1})), open(f"{d}/shots.json", "w"))
+        c = SA._result_counts(d, p)
+        self.assertEqual((c["hits"], c["candidates"], c["swings"], c["swing_hits"], c["followed_pieces"], c["pieces"]), (1, 3, 3, 1, 10, 11))
+
+    def test_nothing_to_read_is_nothing_found(self):
+        self.assertEqual(SA._result_counts(tempfile.mkdtemp(), dict(windows=[])), dict(hits=0, candidates=0))
+
+
 if __name__ == "__main__":
     unittest.main()
