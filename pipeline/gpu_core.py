@@ -5,8 +5,10 @@ Finds the players, fits a 3D body to each in every frame, outlines each paddle, 
 _M = {}   # models stay loaded between calls in the same container
 
 
-def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None):
-    """focus=(frame, x, y): keep the players nearest that picture point at that frame (the hitter first)."""
+def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pick=None):
+    """focus=(frame, x, y): keep the players nearest that picture point at that frame (the hitter first).
+    pick=dict(img, x, y): the user tapped a player at (x, y), as shares of the width and height, on the still at img.
+    With focus, the hit is kept only if that player (recognised by their clothes: who.py) is the one at the ball."""
     import sys, os, time
     import numpy as np, cv2, torch
     out = {}
@@ -112,6 +114,29 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None):
             return float(np.hypot(max(b[0] - fx, 0, fx - b[2]), max(b[1] - fy, 0, fy - b[3])))
         with_r = sorted(pool, key=lambda c: gap(c[1]))
         out["focus_gap_px"] = [round(gap(c[1])) for c in with_r[:max_players]]
+        if pick is not None:
+            import who
+            key = ("who", pick["img"], pick["x"], pick["y"])
+            if key not in _M:                           # what the tapped player looks like, worked out once per job
+                im = cv2.imread(pick["img"]); _M[key] = False
+                if im is not None:
+                    inst = det(im)["instances"].to("cpu"); ok_ = (inst.pred_classes.numpy() == 0) & (inst.scores.numpy() > 0.5)
+                    pb = inst.pred_boxes.tensor.numpy()[ok_]
+                    kq = who.tapped(pb, pick["x"] * im.shape[1], pick["y"] * im.shape[0])
+                    if kq is not None:
+                        _M[key] = who.look(im, pb[kq])
+            ref = _M[key]
+            if ref is None or ref is False:
+                out["pick"] = "tap was not on a player: following whoever is at the ball"
+            else:
+                def looks(tr):
+                    ks = sorted(tr["boxes"], key=lambda k: abs(k - ff))[:3]
+                    ls = [x for x in (who.look(frames[k], tr["boxes"][k]) for k in ks) if x is not None]
+                    return np.mean(ls, 0) if ls else None
+                kq = who.choose(ref, [looks(c[1]) for c in cand])
+                if kq is None or gap(cand[kq][1]) > 150 * sc_px:
+                    raise RuntimeError("no player: this hit was not by the player you chose")
+                with_r = [cand[kq]] + [c for c in with_r if c is not cand[kq]]; out["pick"] = "chosen player"
         if not with_r or gap(with_r[0][1]) > 150 * sc_px:      # nobody is near the ball: not a hit, skip the costly steps
             raise RuntimeError("no player near the ball")
     players = [c[1] for c in with_r[:max_players]]

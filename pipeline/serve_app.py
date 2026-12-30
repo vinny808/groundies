@@ -228,7 +228,9 @@ def _window(job, k, g, strict=False):
     with _GPU:
         t1 = time.time()
         try:
-            g.run_core(wd, 1, focus=tuple(w["focus"]) if w.get("focus") else None)
+            prm = json.load(open(f"{d}/params.json")) if os.path.exists(f"{d}/params.json") else {}
+            more = dict(pick=dict(img=f"{d}/who.jpg", x=prm["who"][0], y=prm["who"][1])) if prm.get("who") and os.path.exists(f"{d}/who.jpg") else {}
+            g.run_core(wd, 1, focus=tuple(w["focus"]) if w.get("focus") else None, **more)     # pick: only this player's hits
             os.replace(f"{wd}/out/shot.npz", f"{wd}/shot.npz")
         except Exception as e:
             not_a_hit = isinstance(e, RuntimeError) and str(e).startswith("no player")
@@ -372,6 +374,10 @@ def _prepare_clip(d, prm):
         os.remove(f"{d}/{prm['input']}")                       # the original upload is not kept
     except OSError:
         pass
+    if prm.get("who"):                                         # the still the user tapped their player on
+        import subprocess
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{min(prm['who'][2], max(0.0, T / 30 - 0.1)):.3f}", "-i", f"{d}/clip.mp4",
+                        "-frames:v", "1", "-q:v", "2", f"{d}/who.jpg"], capture_output=True)
     return W, H, T
 
 
@@ -408,6 +414,7 @@ def web():
 
     @api.post("/api/upload")
     async def upload(request: Request, start: float = 0.0, seconds: float = 8.0, slowmo: int = 0, mode: str = "hits",
+                     who_x: float = -1.0, who_y: float = -1.0, who_t: float = 0.0,
                      name: str = "clip.mp4", x_access_code: str = Header(None)):
         if not _check(x_access_code):
             raise HTTPException(401, "Wrong access code")
@@ -433,7 +440,8 @@ def web():
                 f.write(chunk)
         if n < 1000:
             raise HTTPException(400, "Empty upload")
-        json.dump(dict(start=start, seconds=seconds, slowmo=int(bool(slowmo)), mode=mode, input=f"input{ext}", name=name[:120]),
+        who = [who_x, who_y, max(0.0, who_t)] if 0 <= who_x <= 1 and 0 <= who_y <= 1 else None      # the player the user tapped: share of width, of height, seconds into the chosen stretch
+        json.dump(dict(start=start, seconds=seconds, slowmo=int(bool(slowmo)), mode=mode, input=f"input{ext}", name=name[:120], who=who),
                   open(f"{d}/params.json", "w"))
         _write_status(job, state="uploaded", step="Uploaded", mode=mode, pct=3, created=time.time(), mb=round(n / 1e6, 1),
                       name=name[:80], seconds=seconds)

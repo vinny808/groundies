@@ -279,3 +279,13 @@ What is on screen, and what each thing is allowed to claim:
   (`/api/study/{job}`; a switch above the video on the page; Save uses the name of whichever video is showing). A
   study that fails or runs over 300 seconds is left out and never costs the breakdown; parts that do not play are
   dropped before joining. This path has been exercised with tests and a stand-in server, not yet on Modal.
+
+## Choosing which player to follow (from 0.9.0)
+
+In whole-video mode the page lets the user freeze a frame and tap one player. The tap travels with the upload
+(`who_x`, `who_y` as shares of the picture, `who_t` seconds into the chosen stretch); the still is saved as `who.jpg`.
+On the GPU the tapped player is described by the colours of their shirt and shorts (`who.py`), and at each possible hit
+the people near the ball are compared with that description. A hit is kept only if the tapped player is the one at
+the ball; otherwise it is skipped as "no player: this hit was not by the player you chose".
+Limits: players dressed alike cannot be told apart, so no one is chosen and the hit is skipped; if the tap misses
+every player the job falls back to following whoever is at the ball. Threshold set from one real clip.

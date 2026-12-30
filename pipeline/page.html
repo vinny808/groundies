@@ -76,6 +76,11 @@
         <div><label>Length (seconds, up to <span id="maxv">__WHOLE_MAX__</span>)</label><input type="number" id="len" min="1" step="1" value="30" inputmode="numeric"></div>
       </div>
       <label class="check"><input type="checkbox" id="slowmo"><span>This video is already slow motion (a replay or slow-mo recording). Leave off for normal-speed video.</span></label>
+      <div id="whoBox">
+        <button class="ghost" id="whoPick">Choose which player to follow (optional)</button>
+        <canvas id="whoCanvas" class="hidden" style="width:100%; border-radius:10px; margin-top:10px; touch-action:manipulation;"></canvas>
+        <div id="whoMsg" class="msg dim"></div>
+      </div>
       <button id="go">Analyze</button>
       <p class="dim" id="costNote" style="font-size:14px;margin:8px 0 0"></p>
     </div>
@@ -205,10 +210,41 @@ function fitLength() {
 $("file").onchange = () => {
   const f = $("file").files[0]; $("pickMsg").textContent = "";
   if (!f) return;
-  $("preview").src = URL.createObjectURL(f); $("start").value = 0; show("trim");
+  $("preview").src = URL.createObjectURL(f); $("start").value = 0; show("trim"); clearWho();
   $("preview").onloadedmetadata = fitLength; fitLength();
 };
 document.querySelectorAll("input[name=mode]").forEach(r => r.onchange = fitLength);
+document.querySelectorAll("input[name=mode]").forEach(r => r.addEventListener("change", () => show("whoBox", mode() === "hits")));
+// Choose a player: freeze the frame showing in the preview, and take one tap on the player to follow. Only hits by
+// that player are analysed (recognised by their clothes). Whole-video mode only.
+let who = null;
+function drawWho() {
+  const c = $("whoCanvas"), v = $("preview"), g = c.getContext("2d");
+  c.width = v.videoWidth; c.height = v.videoHeight; g.drawImage(v, 0, 0);
+  if (who) {
+    const r = Math.max(14, c.width / 45);
+    g.lineWidth = Math.max(4, c.width / 240); g.strokeStyle = "#ffe14a"; g.beginPath(); g.arc(who.x * c.width, who.y * c.height, r, 0, 7); g.stroke();
+    g.strokeStyle = "#000"; g.lineWidth = 2; g.beginPath(); g.arc(who.x * c.width, who.y * c.height, r + g.lineWidth * 2, 0, 7); g.stroke();
+  }
+}
+function clearWho(msg) { who = null; show("whoCanvas", false); $("whoMsg").textContent = msg || ""; $("whoPick").textContent = "Choose which player to follow (optional)"; }
+$("whoPick").onclick = () => {
+  const v = $("preview");
+  if (!v.videoWidth) return;
+  if (who) return clearWho("Following whoever hits the ball.");
+  v.pause(); who = null; drawWho(); show("whoCanvas");
+  $("whoMsg").textContent = "Tap the player to follow, on the middle of their body. To use another moment, move the video above and press the button again.";
+  $("whoCanvas").dataset.t = v.currentTime;
+};
+$("whoCanvas").addEventListener("click", e => {
+  const c = $("whoCanvas"), b = c.getBoundingClientRect();
+  who = { x:(e.clientX - b.left) / b.width, y:(e.clientY - b.top) / b.height, t:parseFloat(c.dataset.t) || 0 };
+  const st = parseFloat($("start").value) || 0, len = parseFloat($("len").value) || 0;
+  drawWho(); $("whoPick").textContent = "Stop following one player";
+  $("whoMsg").textContent = (who.t < st || (len && who.t > st + len)) ? "That moment is outside the stretch you chose above. Move the video inside it and choose again." : "Only this player's hits will be analysed. They are recognised by their clothes.";
+  if (who.t < st || (len && who.t > st + len)) who = null;
+});
+
 $("useNow").onclick = () => { $("start").value = $("preview").currentTime.toFixed(1); fitLength(); };
 
 $("go").onclick = async () => {
@@ -219,6 +255,7 @@ $("go").onclick = async () => {
   $("progTitle").textContent = "Uploading"; $("progStep").className = "msg"; $("progStep").textContent = "Uploading " + (f.size/1e6).toFixed(0) + " MB"; $("progBar").style.width = "0%"; $("progTime").textContent = ""; t0 = Date.now();
   try {
     const q = new URLSearchParams({ start:$("start").value||"0", seconds:secs, slowmo:$("slowmo").checked?1:0, mode:m, name:f.name });
+    if (who && m === "hits") { q.set("who_x", who.x.toFixed(4)); q.set("who_y", who.y.toFixed(4)); q.set("who_t", Math.max(0, who.t - (parseFloat($("start").value) || 0)).toFixed(2)); }
     const { job } = await upload("api/upload?" + q, f, (sent, total) => {
       const el = (Date.now() - t0) / 1000, rate = sent / Math.max(el, 0.5), left = (total - sent) / Math.max(rate, 1);
       $("progBar").style.width = Math.round(100 * sent / total) + "%";
