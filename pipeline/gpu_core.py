@@ -104,6 +104,19 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
         tr["racket_frac"] = nr / len(tr["boxes"])
         cand.append((h * wd, tr))
     with_r = sorted([c for c in cand if c[1]["racket_frac"] >= 0.15], key=lambda c: -c[0])
+    def tapped_look():
+        """What the tapped player looks like, worked out once per job; False if the tap was not on a player."""
+        import who
+        key = ("who", pick["img"], pick["x"], pick["y"])
+        if key not in _M:                           # what the tapped player looks like, worked out once per job
+            im = cv2.imread(pick["img"]); _M[key] = False
+            if im is not None:
+                inst = det(im)["instances"].to("cpu"); ok_ = (inst.pred_classes.numpy() == 0) & (inst.scores.numpy() > 0.5)
+                pb = inst.pred_boxes.tensor.numpy()[ok_]
+                kq = who.tapped(pb, pick["x"] * im.shape[1], pick["y"] * im.shape[0])
+                if kq is not None:
+                    _M[key] = who.look(im, pb[kq])
+        return _M[key]
     if focus is not None:
         ff, fx, fy = focus
         pool = with_r or sorted(cand, key=lambda c: -c[0])
@@ -116,16 +129,7 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
         out["focus_gap_px"] = [round(gap(c[1])) for c in with_r[:max_players]]
         if pick is not None:
             import who
-            key = ("who", pick["img"], pick["x"], pick["y"])
-            if key not in _M:                           # what the tapped player looks like, worked out once per job
-                im = cv2.imread(pick["img"]); _M[key] = False
-                if im is not None:
-                    inst = det(im)["instances"].to("cpu"); ok_ = (inst.pred_classes.numpy() == 0) & (inst.scores.numpy() > 0.5)
-                    pb = inst.pred_boxes.tensor.numpy()[ok_]
-                    kq = who.tapped(pb, pick["x"] * im.shape[1], pick["y"] * im.shape[0])
-                    if kq is not None:
-                        _M[key] = who.look(im, pb[kq])
-            ref = _M[key]
+            ref = tapped_look()
             if ref is None or ref is False:
                 out["pick"] = "tap was not on a player: following whoever is at the ball"
             else:
@@ -140,6 +144,21 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
                 with_r = [cand[kq]] + [c for c in with_r if c is not cand[kq]]; out["pick"] = "chosen player"
         if not with_r or gap(with_r[0][1]) > 150 * sc_px:      # nobody is near the ball: not a hit, skip the costly steps
             raise RuntimeError("no player near the ball")
+    elif pick is not None:                       # scouting: follow the tapped player through this stretch, wherever the ball is
+        import who
+        ref = tapped_look()
+        if ref is None or ref is False:
+            raise RuntimeError("no player: the tap was not on a player")
+        mid = T // 2
+
+        def looks_mid(tr):
+            ks = sorted(tr["boxes"], key=lambda q: abs(q - mid))[:5]
+            ls = [x for x in (who.look(frames[q], tr["boxes"][q]) for q in ks) if x is not None]
+            return np.mean(ls, 0) if ls else None
+        kq = who.choose(ref, [looks_mid(c[1]) for c in cand])
+        if kq is None:
+            raise RuntimeError("no player: the player you chose is not in this stretch")
+        with_r = [cand[kq]]; out["pick"] = "chosen player, followed without the ball"
     players = [c[1] for c in with_r[:max_players]]
     P = len(players)
     players.sort(key=lambda tr: np.median([b[0] for b in tr["boxes"].values()]))   # left to right

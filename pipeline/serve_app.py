@@ -481,14 +481,15 @@ def web():
             sys.path.insert(0, CODE_DIR)
             import importlib, hits_first
             importlib.reload(hits_first)
-            p = hits_first.plan(f"{d}/clip.mp4", d, 1, progress=lambda m: _write_status(job, step=m, pct=12))
+            p = hits_first.plan(f"{d}/clip.mp4", d, 1, progress=lambda m: _write_status(job, step=m, pct=12),
+                                scout=bool(prm.get("who")) and os.path.exists(f"{d}/who.png"))
             n = len(p["windows"])
             if n == 0:
                 json.dump(dict(events=[dict(frame=int(b), t=round(b / 30, 2), event="bounce") for b in p["bounces"]]), open(f"{d}/shots.json", "w"))
                 _write_status(job, state="done", step="Done", pct=100, finished=time.time(),
                               summary=dict(mode="hits", hits=0, candidates=0, frames=T, gpu_seconds=0, no_video=True))
             else:
-                _write_status(job, state="planned", step=f"Found {n} likely hits", pct=25, candidates=n, frames=T)
+                _write_status(job, state="planned", step="Ready to follow your player" if p.get("scout") else f"Found {n} likely hits", pct=25, candidates=n, frames=T)
             return _read_status(job).get("state")
         _background(job, work, (f"{me}/api/check",), 3600, {"planned": f"{gpu}/run/{job}"})
         return {"state": "planning"}
@@ -684,7 +685,8 @@ def analyze():
         extra = EXTRA_GPUS if far and far != me else 0         # an address we cannot turn into the worker's: go alone
 
         def report(count, seconds, gpus):
-            _write_status(job, step=f"Analysed {before + count} of {n} possible hits" + (f" on {gpus} GPUs" if gpus > 1 else ""),
+            what = "pieces while following your player" if p.get("scout") else "possible hits"
+            _write_status(job, step=f"Analysed {before + count} of {n} {what}" + (f" on {gpus} GPUs" if gpus > 1 else ""),
                           pct=25 + int(50 * (before + count) / n), gpu_seconds=round(gpu_before + seconds))
 
         # The call below can outlast its timeout: Modal answers a request still running at 150 seconds with a redirect
@@ -699,6 +701,16 @@ def analyze():
             shutil.rmtree(d, ignore_errors=True)
             data.commit()
             return None
+        if p.get("scout"):
+            # The tapped player has been followed through the whole stretch. Find their swings, cut a clip round each,
+            # and go round again for the full analysis of those clips.
+            import hits_first
+            prm = json.load(open(f"{d}/params.json"))
+            _write_status(job, step="Finding your player's swings", pct=40)
+            p2 = hits_first.swing_plan(d, f"{d}/clip.mp4", None if prm.get("slowmo") else 30.0)
+            _write_status(job, candidates=len(p2.get("swings", [])), step=f"Found {len(p2.get('swings', []))} swings", pct=42)
+            data.commit()                                      # the new clips, for the other GPUs to see
+            return run_hits(job, d)
         _write_status(job, state="gpu_done", step="Reading each shot", pct=75)
         return "gpu_done"
 

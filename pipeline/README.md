@@ -289,3 +289,19 @@ the people near the ball are compared with that description. A hit is kept only 
 the ball; otherwise it is skipped as "no player: this hit was not by the player you chose".
 Limits: players dressed alike cannot be told apart, so no one is chosen and the hit is skipped; if the tap misses
 every player the job falls back to following whoever is at the ball. Threshold set from one real clip.
+
+## Hits from the tapped player's swing (from 0.10.0)
+
+When a player is tapped, hits are no longer looked for in the ball's path (loose balls on a court fool the ball
+tracker). Instead (`hits_first.plan(scout=True)`, `swing_plan`, `find_swings`; checks in `test_swings.py`):
+
+1. **Scout.** The stretch is cut into 4-second pieces at every other frame, and the GPUs follow the tapped player
+   through each (`gpu_core` with `pick` and no ball point).
+2. **Swings.** Both wrists' speed relative to the hips is read from the body model; the faster hand is taken as the
+   paddle hand. A swing is a peak at least half as fast as the clip's own fast swings and, on real-speed video, at
+   least 2.5 m/s. Slow motion has no known speeds, so only the first rule applies there.
+3. **Clips.** A clip is cut round each swing (neighbours share one up to 200 frames) and analysed as before, with
+   the swing frames passed on as hints. `shots.py` still decides whether each is a hit, from the ball at the paddle.
+
+Costs roughly half as much GPU again for the scouting. A swing with no ball seen at the paddle (a shadow swing, or
+the ball tracker on the wrong ball) is still not reported as a hit.

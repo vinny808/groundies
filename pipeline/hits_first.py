@@ -65,7 +65,7 @@ def likely_hits(events, s, ball=None, size=None):
     return merged
 
 
-def plan(video, job, players=1, progress=lambda msg: None):
+def plan(video, job, players=1, progress=lambda msg: None, scout=False):
     os.makedirs(job, exist_ok=True)
     progress('Finding every hit: tracking the ball')
     import cv2
@@ -90,6 +90,22 @@ def plan(video, job, players=1, progress=lambda msg: None):
             wins[-1]["f1"] = max(wins[-1]["f1"], f1); wins[-1]["hits"].append(f)
         else:
             wins.append(dict(f0=f0, f1=f1, hits=[f]))
+    if scout:
+        # The user tapped a player. Their hits are found from their own swing, not from the ball (loose balls on a court
+        # fool the ball tracker). First the whole stretch is cut into short pieces at half the frame rate; the GPU
+        # follows the tapped player through each, and swing_plan() then cuts the real clips around their swings.
+        wins = [dict(f0=a0, f1=min(T - 1, a0 + SCOUT_LEN - 1), hits=[], step=SCOUT_STEP) for a0 in range(0, T, SCOUT_LEN)]
+        wins = [w for w in wins if w["f1"] - w["f0"] >= 12]
+        progress(f"Cutting the video into {len(wins)} pieces to follow your player")
+        for k, w in enumerate(wins):
+            w["focus"] = None; d = f"{job}/s{k:02d}"; os.makedirs(d, exist_ok=True); w["dir"] = f"s{k:02d}"
+            json.dump([], open(f"{d}/hints.json", "w")); _cut(video, w["f0"], w["f1"], f"{d}/clip.mp4", SCOUT_STEP)
+        np.savez(f"{job}/ball.npz", ball=ball, C=np.array(C))
+        p = dict(video_frames=T, size=[W, H], players=players, ball_frames=int(np.isfinite(ball[:, 0]).sum()), scout=True,
+                 bounces=[e["frame"] for e in events if e["kind"] == "bounce"], windows=wins,
+                 gpu_frames=int(sum((w["f1"] - w["f0"] + 1) // SCOUT_STEP for w in wins)))
+        json.dump(p, open(f"{job}/plan.json", "w"), indent=1)
+        return p
     progress(f'Cutting a clip around each of {len(wins)} likely hits')
     for k, w in enumerate(wins):
         f = w["hits"][0]
@@ -98,12 +114,90 @@ def plan(video, job, players=1, progress=lambda msg: None):
         w["focus"] = [int(f - w["f0"]), float(ball[g, 0]), float(ball[g, 1])] if g is not None else None
         d = f"{job}/w{k:02d}"; os.makedirs(d, exist_ok=True); w["dir"] = f"w{k:02d}"
         json.dump([int(x - w["f0"]) for x in w["hits"]], open(f"{d}/hints.json", "w"))
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-vf", f"select='between(n\\,{w['f0']}\\,{w['f1']})',setpts=N/30/TB",
-                        "-r", "30", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", f"{d}/clip.mp4"], check=True)
+        _cut(video, w["f0"], w["f1"], f"{d}/clip.mp4")
     np.savez(f"{job}/ball.npz", ball=ball, C=np.array(C))
     p = dict(video_frames=T, size=[W, H], players=players, ball_frames=int(np.isfinite(ball[:, 0]).sum()),
              bounces=[e["frame"] for e in events if e["kind"] == "bounce"], windows=wins,
              gpu_frames=int(sum(w["f1"] - w["f0"] + 1 for w in wins)))
+    json.dump(p, open(f"{job}/plan.json", "w"), indent=1)
+    return p
+
+
+def _cut(video, f0, f1, out, step=1):
+    """Frames f0..f1 of the video as a clip of their own; with step 2, every other frame."""
+    pick = f"between(n\\,{f0}\\,{f1})" + (f"*not(mod(n-{f0}\\,{step}))" if step > 1 else "")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-vf", f"select='{pick}',setpts=N/30/TB",
+                    "-r", "30", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", out], check=True)
+
+
+SCOUT_LEN = 120     # frames of the video in one scouting piece (4 seconds)
+SCOUT_STEP = 2      # the scout looks at every other frame
+SWING_MIN = 2.5     # metres a second: a wrist moving slower than this, relative to the hips, is not a swing (real-speed video)
+SWING_APART = 18    # frames: two swings are at least this far apart
+SWING_AFTER = 34    # frames kept after a swing's fastest moment
+CLIP_MAX = 200      # frames: neighbouring swings share a clip until it would grow past this
+
+
+def find_swings(speed, fps_real=30.0):
+    """Frames where the paddle hand is at its fastest in a swing. speed: the hand's speed relative to the hips for
+    every frame (metres a second if fps_real is known, else per video-second of slow motion; NaN where unknown).
+    A swing is a local peak that stands out: at least half the clip's own fast swings (98th percentile), and on
+    real-speed video at least SWING_MIN. Slow-motion video has no known speeds, so only the first rule applies."""
+    s = np.asarray(speed, float); ok = np.isfinite(s)
+    if ok.sum() < 10:
+        return []
+    s = np.interp(np.arange(len(s)), np.where(ok)[0], s[ok]); s = np.convolve(np.pad(s, 2, mode="edge"), np.ones(5) / 5, mode="valid")
+    bar = 0.5 * np.percentile(s[ok], 98)
+    if fps_real:
+        bar = max(bar, SWING_MIN)
+    near = np.convolve(ok.astype(float), np.ones(5), mode="same") > 0            # a measured frame within two frames
+    peaks = [i for i in range(1, len(s) - 1) if near[i] and s[i] >= bar and s[i] == s[max(0, i - SWING_APART):i + SWING_APART + 1].max()]
+    out = []
+    for i in peaks:                                    # a flat top can give two equal neighbours: keep one
+        if not out or i - out[-1] >= SWING_APART:
+            out.append(int(i))
+    return out
+
+
+def swing_plan(job, video, fps_real=30.0, progress=lambda msg: None):
+    """After scouting: find the tapped player's swings from their wrist speed, and replace the plan's scouting
+    pieces with a clip around each swing (neighbouring swings share one). Returns the new plan."""
+    p = json.load(open(f"{job}/plan.json")); T = p["video_frames"]
+    sp = np.full((T, 2), np.nan); wr = np.full((T, 2, 2), np.nan)
+    for w in p["windows"]:
+        f = f"{job}/{w['dir']}/shot.npz"
+        if not os.path.exists(f):
+            continue
+        Z = np.load(f, allow_pickle=True); K = Z["pred_keypoints_3d"][0].astype(float); K2 = Z["pred_keypoints_2d"][0].astype(float); st = w.get("step", 1)
+        rel = K[:, [41, 62]] - K[:, [9, 10]].mean(1, keepdims=True)            # both wrists, relative to the hips
+        k = np.ones(3) / 3
+        rel = np.stack([[np.convolve(np.pad(rel[:, h, c], 1, mode="edge"), k, mode="valid") for c in range(3)] for h in range(2)], 0).transpose(2, 0, 1)
+        v = np.linalg.norm(np.gradient(rel, axis=0), axis=2) * 30.0 / st      # per video-second
+        for i in range(len(K)):
+            g = w["f0"] + i * st
+            if g < T:
+                sp[g] = v[i]; wr[g, 0] = K2[i, 41]; wr[g, 1] = K2[i, 62]
+    seen = np.isfinite(sp[:, 0])
+    hand = 0 if not seen.any() or np.percentile(sp[seen, 0], 95) >= np.percentile(sp[seen, 1], 95) else 1
+    swings = find_swings(sp[:, hand], fps_real)
+    wins = []
+    for f in swings:
+        f0 = max(0, f - BEFORE); f1 = min(T - 1, f + SWING_AFTER)
+        if wins and f0 <= wins[-1]["f1"] + 5 and f1 - wins[-1]["f0"] < CLIP_MAX:
+            wins[-1]["f1"] = f1; wins[-1]["hits"].append(f)
+        else:
+            wins.append(dict(f0=f0, f1=f1, hits=[f]))
+    progress(f"Cutting a clip around each of {len(swings)} swings")
+    known = np.where(np.isfinite(wr[:, hand, 0]))[0]
+    for k, w in enumerate(wins):
+        f = w["hits"][0]; g = known[np.argmin(np.abs(known - f))]
+        w["focus"] = [int(f - w["f0"]), float(wr[g, hand, 0]), float(wr[g, hand, 1])]      # the swinging hand: the GPU step follows whoever is there
+        d = f"{job}/w{k:02d}"; os.makedirs(d, exist_ok=True); w["dir"] = f"w{k:02d}"
+        json.dump([int(x - w["f0"]) for x in w["hits"]], open(f"{d}/hints.json", "w"))
+        _cut(video, w["f0"], w["f1"], f"{d}/clip.mp4")
+    p.pop("scout", None)
+    p.update(scouted=True, swings=[int(x) for x in swings], paddle_hand="right" if hand == 0 else "left", windows=wins,
+             scout_frames=p.get("gpu_frames", 0), gpu_frames=int(sum(w["f1"] - w["f0"] + 1 for w in wins)))
     json.dump(p, open(f"{job}/plan.json", "w"), indent=1)
     return p
 
