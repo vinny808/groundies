@@ -223,14 +223,15 @@ def _window(job, k, g, strict=False):
     hit goes back to be tried on the first GPU; without, it is skipped so the job can finish, and logged."""
     import json, time, traceback
     d = f"{JOBS}/{job}"
-    w = json.load(open(f"{d}/plan.json"))["windows"][k]
+    pl_ = json.load(open(f"{d}/plan.json")); w = pl_["windows"][k]
+    many = 4 if pl_.get("scout") and pl_.get("everyone") else 1          # scouting for everyone follows up to four people a piece
     wd = f"{d}/{w['dir']}"
     with _GPU:
         t1 = time.time()
         try:
             prm = json.load(open(f"{d}/params.json")) if os.path.exists(f"{d}/params.json") else {}
             more = dict(pick=dict(img=f"{d}/who.png", x=prm["who"][0], y=prm["who"][1])) if prm.get("who") and os.path.exists(f"{d}/who.png") else {}
-            g.run_core(wd, 1, focus=tuple(w["focus"]) if w.get("focus") else None, **more)     # pick: only this player's hits
+            g.run_core(wd, many, focus=tuple(w["focus"]) if w.get("focus") else None, **(dict(more, anyone=True) if many > 1 else more))     # pick: only this player's hits
             os.replace(f"{wd}/out/shot.npz", f"{wd}/shot.npz")
         except Exception as e:
             not_a_hit = isinstance(e, RuntimeError) and str(e).startswith("no player")
@@ -494,7 +495,7 @@ def web():
 
     @api.post("/api/upload")
     async def upload(request: Request, start: float = 0.0, seconds: float = 8.0, slowmo: int = 0, mode: str = "hits",
-                     who_x: float = -1.0, who_y: float = -1.0, who_t: float = 0.0,
+                     who_x: float = -1.0, who_y: float = -1.0, who_t: float = 0.0, everyone: int = 0,
                      name: str = "clip.mp4", x_access_code: str = Header(None)):
         if not _check(x_access_code):
             raise HTTPException(401, "Wrong access code")
@@ -521,7 +522,7 @@ def web():
         if n < 1000:
             raise HTTPException(400, "Empty upload")
         who = [who_x, who_y, max(0.0, who_t)] if 0 <= who_x <= 1 and 0 <= who_y <= 1 else None      # the player the user tapped: share of width, of height, seconds into the chosen stretch
-        json.dump(dict(start=start, seconds=seconds, slowmo=int(bool(slowmo)), mode=mode, input=f"input{ext}", name=name[:120], who=who),
+        json.dump(dict(start=start, seconds=seconds, slowmo=int(bool(slowmo)), mode=mode, input=f"input{ext}", name=name[:120], who=who, everyone=int(bool(everyone))),
                   open(f"{d}/params.json", "w"))
         _write_status(job, state="uploaded", step="Uploaded", mode=mode, pct=3, created=time.time(), mb=round(n / 1e6, 1),
                       name=name[:80], seconds=seconds)
@@ -552,8 +553,10 @@ def web():
             sys.path.insert(0, CODE_DIR)
             import importlib, hits_first
             importlib.reload(hits_first)
+            tapped_ = bool(prm.get("who")) and os.path.exists(f"{d}/who.png")
             p = hits_first.plan(f"{d}/clip.mp4", d, 1, progress=lambda m: _write_status(job, step=m, pct=12),
-                                scout=bool(prm.get("who")) and os.path.exists(f"{d}/who.png"))
+                                scout=bool(tapped_ or prm.get("everyone")), everyone=bool(prm.get("everyone")) and not tapped_)
+            # tapped player: their swings. "Every player" ticked: everyone's swings (slow). Neither: hits from the ball's path.
             n = len(p["windows"])
             if n == 0:
                 json.dump(dict(events=[dict(frame=int(b), t=round(b / 30, 2), event="bounce") for b in p["bounces"]]), open(f"{d}/shots.json", "w"))
@@ -585,6 +588,11 @@ def web():
                 wd = f"{d}/{w['dir']}"
                 if not os.path.exists(f"{wd}/shots.json"):
                     subprocess.run([sys.executable, f"{CODE_DIR}/shots.py", wd, f"{wd}/clip.mp4", "auto"], capture_output=True, text=True, env=env, cwd="/tmp")
+                    try:
+                        import hits_first as HFm
+                        HFm.add_swing_events(wd)               # swings the ball tracker did not confirm are still shown
+                    except Exception:
+                        pass
             _write_status(job, step=f"Reading {len(wins)} shots", pct=76)
             with ThreadPoolExecutor(SIDE_BY_SIDE) as ex:       # each is its own process; they share nothing but the CPU
                 list(ex.map(read, wins))

@@ -77,6 +77,7 @@
       </div>
       <label class="check"><input type="checkbox" id="slowmo"><span>This video is already slow motion (a replay or slow-mo recording). Leave off for normal-speed video.</span></label>
       <div id="whoBox">
+        <label class="check"><input type="checkbox" id="everyone"><span>Follow every player and show all their swings. Much slower: about 28 minutes for a 43-second clip in testing. Tapping one player below is quicker.</span></label>
         <button class="ghost" id="whoPick">Choose which player to follow (optional)</button>
         <canvas id="whoCanvas" class="hidden" style="width:100%; border-radius:10px; margin-top:10px; touch-action:manipulation;"></canvas>
         <div id="whoMsg" class="msg dim"></div>
@@ -272,6 +273,7 @@ $("go").onclick = async () => {
   $("progTitle").textContent = "Uploading"; $("progStep").className = "msg"; $("progStep").textContent = "Uploading " + (f.size/1e6).toFixed(0) + " MB"; $("progBar").style.width = "0%"; $("progTime").textContent = ""; t0 = Date.now();
   try {
     const q = new URLSearchParams({ start:$("start").value||"0", seconds:secs, slowmo:$("slowmo").checked?1:0, mode:m, name:f.name });
+    if (!who && m === "hits" && $("everyone").checked) q.set("everyone", "1");
     if (who && m === "hits") { q.set("who_x", who.x.toFixed(4)); q.set("who_y", who.y.toFixed(4)); q.set("who_t", Math.max(0, who.t - (parseFloat($("start").value) || 0)).toFixed(2)); }
     const { job } = await upload("api/upload?" + q, f, (sent, total) => {
       const el = (Date.now() - t0) / 1000, rate = sent / Math.max(el, 0.5), left = (total - sent) / Math.max(rate, 1);
@@ -366,14 +368,14 @@ function followedText(m, secs) {
     + (m.followed_pieces < m.pieces ? " (not recognised in the other " + (m.pieces - m.followed_pieces) + ": any swing there was missed)" : "") + ". ";
   if (!m.swings) return t + "No swings were found." + used;
   const lost = m.swings - m.swing_hits;
-  t += n(m.swings, "swing") + " found. " + (m.swing_hits ? "The ball was seen at the paddle in " + m.swing_hits + " of them: " + (m.swing_hits === 1 ? "that is the hit" : "those are the hits") + " in the video" : "The ball was not seen at the paddle in any of them, so there is no video") + ".";
+  t += n(m.swings, "swing") + " found. " + (m.swing_hits ? "The ball was seen at the paddle in " + m.swing_hits + " of them: " + (m.swing_hits === 1 ? "that is the hit" : "those are the hits") + " in the video" : "The ball was not seen at the paddle in any of them") + ". Every swing that could be followed is in the video; ones without the ball are marked as swings and have no ball speed.";
   if (lost) t += " The other " + lost + " " + (lost === 1 ? "is" : "are") + " listed below as swings only: either no ball was hit (walking, picking a ball up), or the ball tracker lost the ball, which happens with loose balls on the court.";
   if (m.hits > m.swing_hits) t += " " + n(m.hits - m.swing_hits, "more hit") + " in the table " + (m.hits - m.swing_hits === 1 ? "was" : "were") + " found from the ball alone.";
   return t + " Soft shots can be missed: on the one clip checked by eye, 2 of 12 were." + used;
 }
 
 function table(d, m) {
-  const lone = (d.swings || []).filter(x => !x.hit).map(x => ({ t:x.t, event:"swing", why:x.why }));
+  const lone = (d.swings || []).filter(x => !x.hit && !x.drawn).map(x => ({ t:x.t, event:"swing", why:x.why }));
   const ev = (d.events || []).concat(lone).sort((a, b) => a.t - b.t); if (!ev.length) return;
   const cell = t => { const td = document.createElement("td"); td.textContent = t; return td; };
   const tb = $("shots"); tb.textContent = "";
@@ -382,8 +384,8 @@ function table(d, m) {
   for (const e of ev) {
     const tr = document.createElement("tr");
     const hit = e.event === "hit";
-    if (hit && e.speed_mph == null) missing++;
-    tr.appendChild(cell(e.t.toFixed(2) + " s")); tr.appendChild(cell(hit ? "Hit" : e.event === "swing" ? "Swing, no hit confirmed" : "Bounce"));
+    if (hit && e.speed_mph == null && e.ball_seen !== false) missing++;
+    tr.appendChild(cell(e.t.toFixed(2) + " s")); tr.appendChild(cell(hit ? (e.ball_seen === false ? "Swing (ball not seen)" : "Hit") : e.event === "swing" ? "Swing, no hit confirmed" : "Bounce"));
     tr.appendChild(cell(hit ? (e.hitter_side ? e.hitter_side[0].toUpperCase() + e.hitter_side.slice(1) + " side" : (e.player || "")) : ""));
     tr.appendChild(cell(hit ? [e.wing && !/unclear/.test(e.wing) ? e.wing : "", e.shot].filter(Boolean).join(" ") : e.event === "swing" ? (e.why || "") : (e.zone || "")));
     tr.appendChild(cell(e.speed_mph != null ? e.speed_mph + " mph" : ""));

@@ -5,7 +5,7 @@ Finds the players, fits a 3D body to each in every frame, outlines each paddle, 
 _M = {}   # models stay loaded between calls in the same container
 
 
-def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pick=None):
+def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pick=None, anyone=False):
     """focus=(frame, x, y): keep the players nearest that picture point at that frame (the hitter first).
     pick=dict(img, x, y): the user tapped a player at (x, y), as shares of the width and height, on the still at img.
     With focus, the hit is kept only if that player (recognised by their clothes: who.py) is the one at the ball."""
@@ -163,6 +163,10 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
         if kq is None:
             raise RuntimeError("no player: the player you chose is not in this stretch")
         with_r = [cand[kq]]; out["pick"] = "chosen player, followed without the ball"
+    if anyone and focus is None and pick is None:
+        # Scouting for everyone: people are followed whether or not a racket was spotted with them (the racket
+        # detector misses paddles often enough to lose whole pieces). Those seen with one come first, then by size.
+        with_r = with_r + [c for c in sorted(cand, key=lambda c: -c[0]) if not any(c is x for x in with_r)]
     players = [c[1] for c in with_r[:max_players]]
     P = len(players)
     players.sort(key=lambda tr: np.median([b[0] for b in tr["boxes"].values()]))   # left to right

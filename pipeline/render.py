@@ -10,6 +10,13 @@ def prep():
     k=np.ones(5)/5; cam_s=np.stack([np.stack([np.convolve(np.pad(cam[p,:,c],2,mode='edge'),k,mode='valid') for c in range(3)],1) for p in range(P)])
     V=Z['pred_vertices'].astype(np.float32)+cam_s[:,:,None,:]; K=Z['pred_keypoints_3d'].astype(np.float32)+cam[:,:,None,:]
     frs,ball,keep,Cm,pan=BT.run(CLIP,f'{D}/shot.npz'); evs,Sb=BT.events(ball,Cm,masks,W/1280.0); hits=[e for e in evs if e['kind']=='hit']
+    # Swings found from the player's own motion (hints.json) count as moments to show even when the ball was not seen at the
+    # paddle: with loose balls about, the ball tracker often misses it. They carry no ball speeds and are marked swing_only.
+    try: _sw=[int(x) for x in json.load(open(f'{D}/hints.json'))] if os.path.exists(f'{D}/scouted') else []
+    except Exception: _sw=[]
+    for _f in _sw:
+        if 0<=_f<len(ball) and not any(abs(e['frame']-_f)<=15 for e in hits): hits.append(dict(frame=_f,kind='hit',player=0,paddle_gap_px=0.0,v_before=[0.0,0.0],v_after=[0.0,0.0],change=0.0,swing_only=True))
+    hits.sort(key=lambda e:e['frame'])
     print('ball found in',int(np.isfinite(ball[:,0]).sum()),'of',T,'frames | camera pan px',round(max(pan)-min(pan))); [print(' event',json.dumps(e)) for e in evs]
     pins=[dict() for _ in range(P)]
     for e in hits:
@@ -109,7 +116,7 @@ def prep():
     hl=[]
     for h_,s_ in zip(hits,shots):
         m_=min(cs,key=lambda q:abs(q-h_['frame'])) if cs else None; e_=cs[m_] if m_ is not None and abs(m_-h_['frame'])<=3 else None
-        hl.append(f"{e_['shot']}, {e_['speed_mph']} mph" if e_ and 'speed_mph' in e_ else s_['label'])
+        hl.append('SWING: ball not seen at the paddle' if (e_ and e_.get('ball_seen') is False) else (f"{e_['shot']}, {e_['speed_mph']} mph" if e_ and 'speed_mph' in e_ else s_['label']))
     ft=[]                                                                                           # the video says what the shot table says
     for h_ in hits:
         m_=[q for q,(p_,_) in FACE.items() if p_==h_['player'] and abs(q-h_['frame'])<=3]
@@ -205,7 +212,7 @@ def draw(i):
     if len(S['hits']):
         y=34+2*P*34
         if past:
-            hfm,hp=past[-1]; a=float(S[f'pitch{hp}'][hfm]); cv2.putText(bar,f"HIT {len(past)}/{len(S['hits'])} {NAMES[hp]}: {S['hlab'][len(past)-1]}, {S['ftxt'][len(past)-1]}",(12,y),cv2.FONT_HERSHEY_SIMPLEX,0.62,(90,200,255),2,cv2.LINE_AA)
+            hfm,hp=past[-1]; a=float(S[f'pitch{hp}'][hfm]); cv2.putText(bar,(f"SWING {len(past)}/{len(S['hits'])} {NAMES[hp]}: ball not seen at the paddle, {S['ftxt'][len(past)-1]}" if str(S['hlab'][len(past)-1]).startswith('SWING') else f"HIT {len(past)}/{len(S['hits'])} {NAMES[hp]}: {S['hlab'][len(past)-1]}, {S['ftxt'][len(past)-1]}"),(12,y),cv2.FONT_HERSHEY_SIMPLEX,0.62,(90,200,255),2,cv2.LINE_AA)
         else: cv2.putText(bar,'Ball tracked (white). Contact not reached yet',(12,y),cv2.FONT_HERSHEY_SIMPLEX,0.6,(170,170,170),2,cv2.LINE_AA)
     row3=np.hstack(panels); stamp=f"Groundies v{VERSION}  updated {UPDATED}"; (tw_,th_),_=cv2.getTextSize(stamp,cv2.FONT_HERSHEY_SIMPLEX,0.45,1)
     cv2.putText(row3,stamp,(row3.shape[1]-tw_-10,row3.shape[0]-10),cv2.FONT_HERSHEY_SIMPLEX,0.45,(150,150,150),1,cv2.LINE_AA)
