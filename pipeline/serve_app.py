@@ -483,6 +483,13 @@ def web():
                 .replace("__CLIP_MAX__", str(int(CLIP_MAX_SECONDS))).replace("__WHOLE_MAX__", str(int(WHOLE_MAX_SECONDS)))
                 .replace("__VERSION__", ver.get("VERSION", "?") + (" (staging)" if STAGE else "")).replace("__UPDATED__", ver.get("UPDATED", "?")))
 
+    @api.get("/api/version")
+    def version():
+        """Which version this server would hand out now, for the page's refresh button. No access code: it says nothing private."""
+        _reload()
+        ver = dict(re.findall(r'(VERSION|UPDATED) = "([^"]+)"', open(f"{CODE_DIR}/version.py").read()))
+        return JSONResponse(dict(version=ver.get("VERSION", "?") + (" (staging)" if STAGE else ""), updated=ver.get("UPDATED", "?")), headers={"Cache-Control": "no-store"})
+
     @api.get("/", response_class=HTMLResponse)
     def index():
         return HTMLResponse(page(), headers={"Cache-Control": "no-store"})
