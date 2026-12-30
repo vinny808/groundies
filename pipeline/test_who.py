@@ -1,5 +1,7 @@
 """Checks for recognising the tapped player by their clothes (who.py). Made-up pictures only.
-On the one real clip tried (two players, 432 frames) the right player was chosen in 430, nobody in 2, the wrong one never."""
+On the one real clip tried (two players, 432 frames) the right player was chosen in 430, nobody in 2, the wrong one never.
+A second check of that clip by a reviewer (436 frames, eight different tapped frames, boxes from another detector):
+the near player chosen in 407-408, nobody in 24-28 (their box was missing in 28), another box in 1-4."""
 import unittest
 import numpy as np
 import who
@@ -53,9 +55,21 @@ class Who(unittest.TestCase):
     def test_tap_lands_in_the_right_box(self):
         boxes = [(0, 0, 100, 300), (200, 50, 260, 250), (220, 80, 250, 200)]
         self.assertEqual(who.tapped(boxes, 50, 150), 0)
-        self.assertEqual(who.tapped(boxes, 235, 120), 2)          # inside two boxes: the smaller, nearer the tap's own person
+        self.assertEqual(who.tapped(boxes, 235, 140), 2)          # inside two boxes, on the middle of the smaller one
         self.assertEqual(who.tapped(boxes, 270, 150), 1)          # just outside a box still counts
         self.assertIsNone(who.tapped(boxes, 600, 600))
+
+    def test_tap_on_the_near_player_is_not_taken_for_the_far_player_behind_them(self):
+        # Sizes as on the real drill clip (1920 wide): the near player's box, and the far player's small box behind
+        # the near player's head and shoulders. The smallest-box rule gave the far player for every one of these taps.
+        near, far = (421, 604, 712, 1020), (531, 561, 598, 711)
+        for x, y in ((566, 812), (566, 770), (520, 800), (610, 850), (566, 740)):
+            self.assertEqual(who.tapped([near, far], x, y), 0, (x, y)); self.assertEqual(who.tapped([far, near], x, y), 1, (x, y))
+        self.assertEqual(who.tapped([near, far], 564, 630), 1)    # a tap on the far player's own middle is still the far player
+        self.assertEqual(who.tapped([near, far], 564, 580), 1)
+
+    def test_tap_rule_ignores_empty_boxes(self):
+        self.assertEqual(who.tapped([(5, 5, 5, 90), (0, 0, 100, 300)], 50, 150), 1)
 
 
 if __name__ == "__main__":

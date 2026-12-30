@@ -57,13 +57,19 @@ def choose(ref, looks):
 
 
 def tapped(boxes, x, y):
-    """Which person box the tap landed in (the smallest one containing it, else the nearest within half a box)."""
+    """Which person box the tap is on: the one whose middle the tap is nearest to, measured in that box's own half
+    widths and heights. A tap just outside a box (within half its smaller side) still counts.
+    Not simply the smallest box holding the tap: a far player standing behind the near one has a small box that
+    sits inside the near player's, and a tap on the near player's back then picked the far player (on the one real
+    clip tried, 9% of taps on the near player's body)."""
     best = None
     for i, b in enumerate(boxes):
-        w, h = b[2] - b[0], b[3] - b[1]
+        w, h = float(b[2] - b[0]), float(b[3] - b[1])
+        if w <= 0 or h <= 0:
+            continue
         d = np.hypot(max(b[0] - x, 0, x - b[2]), max(b[1] - y, 0, y - b[3]))
         if d <= 0.5 * min(w, h):
-            key = (d > 0, w * h if d == 0 else d)
-            if best is None or key < best[0]:
-                best = (key, i)
+            off = float(np.hypot((x - (b[0] + b[2]) / 2) / (w / 2), (y - (b[1] + b[3]) / 2) / (h / 2)))
+            if best is None or off < best[0]:
+                best = (off, i)
     return None if best is None else best[1]
