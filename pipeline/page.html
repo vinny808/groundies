@@ -146,7 +146,12 @@
     <button id="again">Back</button>
   </div>
 
-  <footer>Groundies v__VERSION__ · updated __UPDATED__</footer>
+  <footer>
+    <div id="newVer" class="hidden" style="margin-bottom:10px;"><button id="loadNew">A newer version is ready. Tap to load it</button></div>
+    Groundies v__VERSION__ · updated __UPDATED__
+    <div style="margin-top:8px;"><button class="ghost" id="refresh" style="width:auto; padding:8px 14px; font-size:14px;">Refresh / check for a newer version</button></div>
+    <div id="refreshMsg" class="msg dim"></div>
+  </footer>
 </main>
 <script>
 const ANALYZE_URL = "__ANALYZE_URL__";
@@ -608,6 +613,30 @@ document.addEventListener("keydown", e => {            // on a computer: arrow k
   if (e.key === "ArrowLeft" || e.key === ",") { e.preventDefault(); stepFrame(-1); }
   if (e.key === "ArrowRight" || e.key === ".") { e.preventDefault(); stepFrame(1); }
 });
+
+// Refresh. The page asks the server which version it would hand out now. If it is newer, a button offers it; the Refresh
+// button always reloads, with a fresh address so a phone that pinned the page to its home screen cannot serve an old copy.
+// A job that is running carries on at the server and is in "Your videos" after the reload.
+const MY_VERSION = "__VERSION__";
+const reloadFresh = () => location.replace(location.pathname + "?r=" + Date.now());
+async function checkVersion(say) {
+  let v = null;
+  try { const r = await fetch("api/version", { cache:"no-store" }); if (r.ok) v = await r.json(); } catch(e) {}
+  if (!v) { if (say) $("refreshMsg").textContent = "Could not reach Groundies to check. Are you online?"; return null; }
+  const newer = v.version !== MY_VERSION; show("newVer", newer);
+  if (newer) $("loadNew").textContent = "Version " + v.version + " is ready. Tap to load it";
+  return newer;
+}
+$("loadNew").onclick = reloadFresh;
+$("refresh").onclick = async () => {
+  $("refresh").disabled = true; $("refreshMsg").textContent = "Checking…";
+  const newer = await checkVersion(true); $("refresh").disabled = false;
+  if (newer == null) return;
+  $("refreshMsg").textContent = newer ? "Loading the newer version…" : "You have the newest version (" + MY_VERSION + "). Reloading anyway…";
+  setTimeout(reloadFresh, newer ? 100 : 700);
+};
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkVersion(false); });
+setTimeout(() => checkVersion(false), 3000);
 
 $("save").onclick = async () => {                    // the share sheet is how a web page hands a video to Photos or Files on a phone
   if (!blob) return;
