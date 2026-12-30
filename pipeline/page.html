@@ -399,7 +399,7 @@ function table(d, m) {
   const ev = (d.events || []).concat(lone).sort((a, b) => a.t - b.t); if (!ev.length) return;
   const cell = t => { const td = document.createElement("td"); td.textContent = t; return td; };
   const tb = $("shots"); tb.textContent = "";
-  const hr = document.createElement("tr"); ["Time","Event","Who","Shot","Ball","Face","Hand","Feet","Into ball","Contact","Lands"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.appendChild(th); }); tb.appendChild(hr);
+  const hr = document.createElement("tr"); ["Time","Event","Who","Shot","Ball","Face","Hand","Knees L/R","Side bend","Wrist","Forearm","Feet","Into ball","Contact","Lands"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.appendChild(th); }); tb.appendChild(hr);
   let missing = 0;
   for (const e of ev) {
     const tr = document.createElement("tr");
@@ -412,6 +412,11 @@ function table(d, m) {
     tr.appendChild(cell(hit ? (e.face_confidence === "good" || e.face_confidence === "likely" ? (e.face_word === "square" ? "square" : (e.face_confidence === "likely" ? "about " : "") + Math.abs(e.face_deg) + "° " + e.face_word) : e.face_confidence === "range" ? e.face_word + " " + Math.min(Math.abs(e.face_deg), Math.abs(e.face_other_reading_deg)) + "–" + Math.max(Math.abs(e.face_deg), Math.abs(e.face_other_reading_deg)) + "°" : e.face_confidence ? "not clear" : "") : "")).title = hit && e.face_why ? e.face_why : "";
     tr.appendChild(cell(e.hand_speed_mph != null && e.hand_speed_is_real ? Math.round(e.hand_speed_mph) + " mph" : ""));
     const tag = (lab, conf) => lab ? (lab + (conf === "low" ? " (low confidence)" : "")) : "";
+    const rough = s => (s == null ? "" : (e.wrist_forearm_rough ? "about " : "") + s);          // small hand in the picture: read as a direction
+    tr.appendChild(cell(hit && e.knee_left_deg != null ? Math.round(e.knee_left_deg) + "\u00b0 / " + Math.round(e.knee_right_deg) + "\u00b0" : ""));
+    tr.appendChild(cell(hit ? (e.side_bend || "") : ""));
+    tr.appendChild(cell(hit ? rough(e.wrist) : ""));
+    tr.appendChild(cell(hit ? rough(e.forearm) : ""));
     tr.appendChild(cell(hit ? tag(e.feet_label, e.feet_confidence) : ""));
     tr.appendChild(cell(hit ? tag(e.move_label, e.move_confidence) : ""));
     tr.appendChild(cell(hit ? [tag(e.contact_zone_label, e.contact_zone_confidence), e.contact_height_label].filter(Boolean).join(", ") : ""));

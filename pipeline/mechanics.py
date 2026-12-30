@@ -244,6 +244,15 @@ def _window(n, fps, seconds):
     return max(1, int(round(seconds * float(fps))))
 
 
+def _joint_angles(Ks, f, up, hand, k2):
+    """Each knee, side bend, elbow, wrist and forearm rotation at contact (joints.py). Never lets a hit go unmeasured."""
+    try:
+        import joints
+        return joints.at_contact(Ks, f, up, hand if hand in ("left", "right") else "right", k2)
+    except Exception as e:
+        return dict(joint_angles_error=str(e)[:120])
+
+
 def measure_hit(K, frame, fps=30.0, hand="right", ball_v_after=None, k2=None, focal=None, picture_wh=None):
     """Measure one hit.
 
@@ -423,6 +432,7 @@ def measure_hit(K, frame, fps=30.0, hand="right", ball_v_after=None, k2=None, fo
         head_label=head_label,
         head_confidence=_conf(head_low),
         knee_flexion_deg=round(float(knee_flex), 1),
+        **_joint_angles(Ks, f, up, hand, k2),
         left_knee_flexion_deg=round(float(l_flex), 1),
         right_knee_flexion_deg=round(float(r_flex), 1),
         knee_label=knee_label,
