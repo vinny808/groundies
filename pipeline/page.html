@@ -98,6 +98,10 @@
 
   <div class="card hidden" id="resCard">
     <h2>Breakdown</h2>
+    <div class="stepper speeds hidden" id="which">
+      <button class="ghost on" data-which="video">Breakdown</button>
+      <button class="ghost" data-which="study">3D study: ten views</button>
+    </div>
     <video id="result" controls playsinline loop></video>
     <div class="stepper" id="stepper">
       <button class="ghost" id="fPrev" aria-label="Back one frame">&#9664;&#xFE0E; Frame</button>
@@ -137,7 +141,7 @@ const H = () => ({ "X-Access-Code": code });
 const show = (id, on=true) => $(id).classList.toggle("hidden", !on);
 const mode = () => document.querySelector("input[name=mode]:checked").value;
 const post = url => fetch(url, { method:"POST", headers:H() }).catch(()=>{});    // long calls; progress comes from status
-let lock = null, blob = null;
+let lock = null, blob = null, blobs = {}, urls = {}, cur = null, showing = "video", tapNo = 0;
 async function awake(on) {                         // stop the screen sleeping mid-job, where the browser supports it
   try { if (on && "wakeLock" in navigator && !lock) { lock = await navigator.wakeLock.request("screen"); lock.onrelease = () => lock = null; }
         if (!on && lock) { await lock.release(); lock = null; } } catch(e) {}
@@ -273,13 +277,18 @@ function watch(job) {
 async function done(job, s) {
   const m = s.summary || {};
   show("shotsWrap", false); $("result").removeAttribute("src"); show("result", !m.no_video); show("save", !m.no_video); show("stepper", !m.no_video); show("speeds", !m.no_video); show("frameMsg", !m.no_video); $("saveMsg").textContent = ""; blob = null;
+  // a new result: forget the last one's videos at once, so its 3D study cannot be asked for (or arrive late) under this one
+  Object.values(urls).forEach(u => URL.revokeObjectURL(u)); blobs = {}; urls = {}; cur = job; showing = "video"; tapNo++; show("which", false);
   if (!m.no_video) {
     $("progStep").textContent = "Loading the video";
     const v = await fetch("api/video/" + job, { headers:H() });
     if (!v.ok) return fail("The video could not be loaded.");
-    blob = await v.blob();
-    $("result").src = URL.createObjectURL(blob);
+    const got = await v.blob();
+    if (cur !== job) return;                                 // another result was opened while this one was loading
+    blob = blobs.video = got; $("result").src = urls.video = URL.createObjectURL(blob);
   }
+  show("which", !!m.study && !m.no_video);
+  $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o.dataset.which === "video"));
   const secs = Math.round((m.frames || 0) / 30);
   $("summary").textContent = m.mode === "hits"
     ? (m.hits ? m.hits + " hit" + (m.hits === 1 ? "" : "s") + " found in " + secs + " s of video" : "No hits were found in " + secs + " s of video")
@@ -318,6 +327,25 @@ function table(d, m) {
   if (missing) $("summary").textContent += " Speed is left blank where the ball's flight couldn't be measured reliably.";
   show("shotsWrap");
 }
+
+// Two videos of the same hits: the breakdown, and the 3D study (each hit from ten camera views). The study is only
+// fetched when asked for. Save and the frame buttons act on whichever is showing.
+$("which").querySelectorAll("button").forEach(b => b.onclick = async () => {
+  const w = b.dataset.which, job = cur, mine = ++tapNo;      // the latest tap wins: a slow download must not replace what was chosen after it
+  if (!blobs[w]) {
+    b.disabled = true; $("frameMsg").textContent = "Loading the 3D study…";
+    let got = null;
+    try { const v = await fetch("api/" + w + "/" + job, { headers:H() }); if (v.ok) got = await v.blob(); } catch(e) {}
+    b.disabled = false;
+    if (job !== cur) return;                                 // a different result is open now: say nothing about this one
+    if (!got) { if (mine === tapNo) $("frameMsg").textContent = "The 3D study could not be loaded. Tap it to try again."; return; }
+    blobs[w] = got; urls[w] = URL.createObjectURL(got);
+  }
+  if (mine !== tapNo || job !== cur) return;
+  blob = blobs[w]; showing = w; $("result").src = urls[w];
+  $("frameMsg").textContent = "Tap Frame to move one frame at a time. Hold it to keep stepping.";
+  $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o === b));
+});
 
 // Frame by frame. The breakdown video is always 30 frames a second; each step lands in the middle of a frame so the
 // player cannot round it to the one before or after.
@@ -362,11 +390,12 @@ document.addEventListener("keydown", e => {            // on a computer: arrow k
 
 $("save").onclick = async () => {                    // the share sheet is how a web page hands a video to Photos or Files on a phone
   if (!blob) return;
-  const file = new File([blob], "groundies-breakdown.mp4", { type:"video/mp4" });
+  const name = showing === "study" ? "groundies-3d-study.mp4" : "groundies-breakdown.mp4";      // whichever video is showing
+  const file = new File([blob], name, { type:"video/mp4" });
   try {
-    if (navigator.canShare && navigator.canShare({ files:[file] })) { await navigator.share({ files:[file], title:"Groundies breakdown" }); return; }
+    if (navigator.canShare && navigator.canShare({ files:[file] })) { await navigator.share({ files:[file], title: showing === "study" ? "Groundies 3D study" : "Groundies breakdown" }); return; }
   } catch(e) { if (e && e.name === "AbortError") return; }
-  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "groundies-breakdown.mp4"; document.body.appendChild(a); a.click(); a.remove();
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
   $("saveMsg").textContent = "Downloading. On iPhone, look in the Files app under Downloads.";
 };
 $("again").onclick = () => { store.del("g_job"); $("result").pause(); show("resCard", false); show("pickCard"); show("trim", false); $("file").value = ""; library(); };
