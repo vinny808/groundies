@@ -223,14 +223,15 @@ def _window(job, k, g, strict=False):
     hit goes back to be tried on the first GPU; without, it is skipped so the job can finish, and logged."""
     import json, time, traceback
     d = f"{JOBS}/{job}"
-    w = json.load(open(f"{d}/plan.json"))["windows"][k]
+    pl_ = json.load(open(f"{d}/plan.json")); w = pl_["windows"][k]
+    many = 4 if pl_.get("scout") and pl_.get("everyone") else 1          # scouting for everyone follows up to four people a piece
     wd = f"{d}/{w['dir']}"
     with _GPU:
         t1 = time.time()
         try:
             prm = json.load(open(f"{d}/params.json")) if os.path.exists(f"{d}/params.json") else {}
             more = dict(pick=dict(img=f"{d}/who.png", x=prm["who"][0], y=prm["who"][1])) if prm.get("who") and os.path.exists(f"{d}/who.png") else {}
-            g.run_core(wd, 1, focus=tuple(w["focus"]) if w.get("focus") else None, **more)     # pick: only this player's hits
+            g.run_core(wd, many, focus=tuple(w["focus"]) if w.get("focus") else None, **more)     # pick: only this player's hits
             os.replace(f"{wd}/out/shot.npz", f"{wd}/shot.npz")
         except Exception as e:
             not_a_hit = isinstance(e, RuntimeError) and str(e).startswith("no player")
@@ -553,7 +554,7 @@ def web():
             import importlib, hits_first
             importlib.reload(hits_first)
             p = hits_first.plan(f"{d}/clip.mp4", d, 1, progress=lambda m: _write_status(job, step=m, pct=12),
-                                scout=bool(prm.get("who")) and os.path.exists(f"{d}/who.png"))
+                                scout=True, everyone=not (prm.get("who") and os.path.exists(f"{d}/who.png")))      # hits are found from swings: the tapped player's, or everyone's
             n = len(p["windows"])
             if n == 0:
                 json.dump(dict(events=[dict(frame=int(b), t=round(b / 30, 2), event="bounce") for b in p["bounces"]]), open(f"{d}/shots.json", "w"))
@@ -585,6 +586,11 @@ def web():
                 wd = f"{d}/{w['dir']}"
                 if not os.path.exists(f"{wd}/shots.json"):
                     subprocess.run([sys.executable, f"{CODE_DIR}/shots.py", wd, f"{wd}/clip.mp4", "auto"], capture_output=True, text=True, env=env, cwd="/tmp")
+                    try:
+                        import hits_first as HFm
+                        HFm.add_swing_events(wd)               # swings the ball tracker did not confirm are still shown
+                    except Exception:
+                        pass
             _write_status(job, step=f"Reading {len(wins)} shots", pct=76)
             with ThreadPoolExecutor(SIDE_BY_SIDE) as ex:       # each is its own process; they share nothing but the CPU
                 list(ex.map(read, wins))

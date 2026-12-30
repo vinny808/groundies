@@ -366,14 +366,14 @@ function followedText(m, secs) {
     + (m.followed_pieces < m.pieces ? " (not recognised in the other " + (m.pieces - m.followed_pieces) + ": any swing there was missed)" : "") + ". ";
   if (!m.swings) return t + "No swings were found." + used;
   const lost = m.swings - m.swing_hits;
-  t += n(m.swings, "swing") + " found. " + (m.swing_hits ? "The ball was seen at the paddle in " + m.swing_hits + " of them: " + (m.swing_hits === 1 ? "that is the hit" : "those are the hits") + " in the video" : "The ball was not seen at the paddle in any of them, so there is no video") + ".";
+  t += n(m.swings, "swing") + " found. " + (m.swing_hits ? "The ball was seen at the paddle in " + m.swing_hits + " of them: " + (m.swing_hits === 1 ? "that is the hit" : "those are the hits") + " in the video" : "The ball was not seen at the paddle in any of them") + ". Every swing that could be followed is in the video; ones without the ball are marked as swings and have no ball speed.";
   if (lost) t += " The other " + lost + " " + (lost === 1 ? "is" : "are") + " listed below as swings only: either no ball was hit (walking, picking a ball up), or the ball tracker lost the ball, which happens with loose balls on the court.";
   if (m.hits > m.swing_hits) t += " " + n(m.hits - m.swing_hits, "more hit") + " in the table " + (m.hits - m.swing_hits === 1 ? "was" : "were") + " found from the ball alone.";
   return t + " Soft shots can be missed: on the one clip checked by eye, 2 of 12 were." + used;
 }
 
 function table(d, m) {
-  const lone = (d.swings || []).filter(x => !x.hit).map(x => ({ t:x.t, event:"swing", why:x.why }));
+  const lone = (d.swings || []).filter(x => !x.hit && !x.drawn).map(x => ({ t:x.t, event:"swing", why:x.why }));
   const ev = (d.events || []).concat(lone).sort((a, b) => a.t - b.t); if (!ev.length) return;
   const cell = t => { const td = document.createElement("td"); td.textContent = t; return td; };
   const tb = $("shots"); tb.textContent = "";
@@ -382,8 +382,8 @@ function table(d, m) {
   for (const e of ev) {
     const tr = document.createElement("tr");
     const hit = e.event === "hit";
-    if (hit && e.speed_mph == null) missing++;
-    tr.appendChild(cell(e.t.toFixed(2) + " s")); tr.appendChild(cell(hit ? "Hit" : e.event === "swing" ? "Swing, no hit confirmed" : "Bounce"));
+    if (hit && e.speed_mph == null && e.ball_seen !== false) missing++;
+    tr.appendChild(cell(e.t.toFixed(2) + " s")); tr.appendChild(cell(hit ? (e.ball_seen === false ? "Swing (ball not seen)" : "Hit") : e.event === "swing" ? "Swing, no hit confirmed" : "Bounce"));
     tr.appendChild(cell(hit ? (e.hitter_side ? e.hitter_side[0].toUpperCase() + e.hitter_side.slice(1) + " side" : (e.player || "")) : ""));
     tr.appendChild(cell(hit ? [e.wing && !/unclear/.test(e.wing) ? e.wing : "", e.shot].filter(Boolean).join(" ") : e.event === "swing" ? (e.why || "") : (e.zone || "")));
     tr.appendChild(cell(e.speed_mph != null ? e.speed_mph + " mph" : ""));

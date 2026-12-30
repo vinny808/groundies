@@ -138,7 +138,7 @@ class Joined(unittest.TestCase):
             os.makedirs(f"{d}/w{k:02d}"); open(f"{d}/w{k:02d}/skip.txt", "w").write("left over"); open(f"{d}/w{k:02d}/shot.npz", "w").write("left over")
         p = HF.swing_plan(d, "video.mp4")
         self.assertEqual(len(p["windows"]), 1)
-        self.assertEqual(sorted(os.listdir(f"{d}/w00")), ["hints.json"]); self.assertFalse(os.path.exists(f"{d}/w03"))
+        self.assertEqual(sorted(os.listdir(f"{d}/w00")), ["hints.json", "scouted"]); self.assertFalse(os.path.exists(f"{d}/w03"))
 
 
 class Clips(unittest.TestCase):
@@ -193,6 +193,46 @@ class Report(unittest.TestCase):
     def test_a_job_without_a_followed_player_has_no_swing_list(self):
         d = self.job(); p = json.load(open(f"{d}/plan.json")); p.pop("scouted"); json.dump(p, open(f"{d}/plan.json", "w"))
         HF.merge(d); self.assertNotIn("swings", json.load(open(f"{d}/shots.json")))
+
+
+class Everyone(unittest.TestCase):
+    def test_people_are_grouped_into_players_by_their_clothes(self):
+        a = np.array([1.0, 0, 0]); b = np.array([0, 1.0, 0]); same = lambda x, y: float(x @ y)
+        tr = []
+        for k in range(5):                                   # two players in every piece, listed in changing order
+            pair = [dict(piece=f"s{k:02d}", idx=0, look=a, size=400.0), dict(piece=f"s{k:02d}", idx=1, look=b, size=200.0)]
+            tr += pair[::-1] if k % 2 else pair
+            for j, x in enumerate(tr[-2:]):
+                x["idx"] = j
+        tr.append(dict(piece="s02", idx=2, look=np.array([0, 0, 1.0]), size=150.0))       # a passer-by in one piece
+        pls = HF.group_players(tr, same, 0.86)
+        self.assertEqual([len(p["sel"]) for p in pls], [5, 5, 1]); self.assertGreater(pls[0]["size"], pls[1]["size"])
+        self.assertTrue(all(tr_["look"] is a for tr_ in tr if (tr_["piece"], tr_["idx"]) in pls[0]["sel"].items()))
+
+    def test_two_people_in_one_piece_are_never_one_player(self):
+        a = np.array([1.0, 0, 0]); same = lambda x, y: float(x @ y)
+        pls = HF.group_players([dict(piece="s00", idx=0, look=a, size=300.0), dict(piece="s00", idx=1, look=a, size=290.0)], same, 0.86)
+        self.assertEqual(len(pls), 2)
+
+
+class SwingsShown(unittest.TestCase):
+    def test_a_swing_with_no_hit_beside_it_is_added_and_marked(self):
+        d = tempfile.mkdtemp(); open(f"{d}/scouted", "w").write("1"); json.dump([22, 80], open(f"{d}/hints.json", "w"))
+        json.dump(dict(events=[dict(frame=25, t=0.83, event="hit", player="Blue", shot="drive"), dict(frame=50, t=1.6, event="bounce")]), open(f"{d}/shots.json", "w"))
+        self.assertEqual(HF.add_swing_events(d), 1); self.assertEqual(HF.add_swing_events(d), 0)          # and not twice
+        ev = [e for e in json.load(open(f"{d}/shots.json"))["events"] if e["event"] == "hit"]
+        self.assertEqual([(e["frame"], e.get("ball_seen")) for e in ev], [(25, None), (80, False)]); self.assertEqual(ev[1]["shot"], "swing")
+
+    def test_clips_not_cut_round_swings_are_left_alone(self):
+        d = tempfile.mkdtemp(); json.dump([22], open(f"{d}/hints.json", "w")); json.dump(dict(events=[]), open(f"{d}/shots.json", "w"))
+        self.assertEqual(HF.add_swing_events(d), 0)
+
+    def test_report_tells_a_drawn_swing_from_a_confirmed_hit(self):
+        d = tempfile.mkdtemp(); os.makedirs(f"{d}/w00"); open(f"{d}/w00/shot.npz", "w").write("x"); open(f"{d}/w00/shots.json", "w").write("{}")
+        p = dict(windows=[dict(dir="w00", f0=100, f1=260, hits=[122, 200], who="Player 2")])
+        rows = [dict(event="hit", frame=124, clip="w00"), dict(event="hit", frame=200, clip="w00", ball_seen=False)]
+        r = HF.swing_report(d, p, rows)
+        self.assertEqual([(x["hit"], x.get("drawn"), x["player"]) for x in r], [(True, None, "Player 2"), (False, True, "Player 2")])
 
 
 if __name__ == "__main__":
