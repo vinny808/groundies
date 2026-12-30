@@ -178,9 +178,58 @@ class Window(unittest.TestCase):
             SA._window("job", 0, self.core(MemoryError("CUDA out of memory")), strict=True)
         self.assertFalse(os.path.exists(f"{self.d}/w00/skip.txt"))
 
+    def test_scouting_skips_the_paddle_outlines_and_clips_do_not(self):
+        seen = []
+
+        class Core:
+            def run_core(self, wd, n, focus=None, **more):
+                seen.append((n, more)); os.makedirs(f"{wd}/out", exist_ok=True); open(f"{wd}/out/shot.npz", "w").write("x")
+                return dict(frames=60, total_secs=41.5)
+        SA._window("job", 0, Core()); self.assertEqual(seen[-1], (1, {}))
+        self.assertEqual(json.load(open(f"{self.d}/w00/timing.json"))["frames"], 60)
+        for everyone, want in ((False, (1, dict(scout=True))), (True, (4, dict(scout=True, anyone=True)))):
+            os.remove(f"{self.d}/w00/shot.npz")
+            json.dump(dict(scout=True, everyone=everyone, windows=[dict(dir="w00", focus=None)]), open(f"{self.d}/plan.json", "w"))
+            SA._window("job", 0, Core()); self.assertEqual(seen[-1], want)
+
+    def test_a_timing_note_that_cannot_be_written_does_not_cost_the_clip(self):
+        class Core:
+            def run_core(self, wd, n, focus=None, **more):
+                os.makedirs(f"{wd}/out", exist_ok=True); open(f"{wd}/out/shot.npz", "w").write("x"); return dict(frames=60)
+        for strict in (False, True):
+            with mock.patch("json.dump", side_effect=TypeError("not JSON")):
+                SA._window("job", 0, Core(), strict=strict)
+            self.assertTrue(os.path.exists(f"{self.d}/w00/shot.npz")); self.assertFalse(os.path.exists(f"{self.d}/w00/skip.txt"))
+            os.remove(f"{self.d}/w00/shot.npz")
+
     def test_a_fault_on_the_first_gpu_is_skipped_and_logged(self):
         SA._window("job", 0, self.core(MemoryError("CUDA out of memory")))
         self.assertTrue(os.path.exists(f"{self.d}/w00/skip.txt")); self.assertIn("CUDA out of memory", open(f"{self.d}/error.txt").read())
+
+
+class HowManyGpus(unittest.TestCase):
+    """An extra GPU costs its start and its idle end whatever it does: add one per FRAMES_PER_GPU frames of work."""
+    def test_counts_frames_of_work_not_clips(self):
+        scout = [dict(f0=a, f1=a + 119, step=2) for a in range(0, 1320, 120)]            # 43 s followed: 11 pieces of 60 frames
+        self.assertEqual(SA._extra_gpus(scout, range(11)), 2)                              # 660 frames: three GPUs in all
+        clips = [dict(f0=0, f1=100)] * 8                                                   # eight swings' clips, 808 frames
+        self.assertEqual(SA._extra_gpus(clips, range(8)), 2)
+        self.assertEqual(SA._extra_gpus(clips, [0, 1]), 0)                                 # 202 frames: not worth a second GPU
+        self.assertEqual(SA._extra_gpus([dict(f0=0, f1=59)] * 4, range(4)), 0)             # four short clips
+        self.assertEqual(SA._extra_gpus([dict(f0=0, f1=199)] * 3, range(3)), 1)            # three long ones
+
+    def test_never_more_than_the_limit_or_one_per_clip(self):
+        self.assertEqual(SA._extra_gpus([dict(f0=0, f1=119, step=2)] * 45, range(45)), SA.EXTRA_GPUS)
+        self.assertEqual(SA._extra_gpus([dict(f0=0, f1=2999)] * 2, range(2)), 1)
+        self.assertEqual(SA._extra_gpus([dict(f0=0, f1=2999)], [0]), 0)
+        self.assertEqual(SA._extra_gpus([], []), 0)
+
+    def test_only_what_is_left_to_do_counts(self):
+        clips = [dict(f0=0, f1=199)] * 6
+        self.assertEqual(SA._extra_gpus(clips, range(6)), 3); self.assertEqual(SA._extra_gpus(clips, [4, 5]), 1); self.assertEqual(SA._extra_gpus(clips, [5]), 0)
+
+    def test_a_plan_without_lengths_still_gets_a_number(self):
+        self.assertEqual(SA._extra_gpus([dict(dir="w00")] * 7, range(7)), 2)               # 90 frames each assumed
 
 
 class BetweenRounds(unittest.TestCase):

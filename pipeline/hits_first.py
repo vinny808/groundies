@@ -99,7 +99,8 @@ def plan(video, job, players=1, progress=lambda msg: None, scout=False, everyone
         progress(f"Cutting the video into {len(wins)} pieces to follow your player")
         for k, w in enumerate(wins):
             w["focus"] = None; d = f"{job}/s{k:02d}"; os.makedirs(d, exist_ok=True); w["dir"] = f"s{k:02d}"
-            json.dump([], open(f"{d}/hints.json", "w")); _cut(video, w["f0"], w["f1"], f"{d}/clip.mp4", SCOUT_STEP)
+            json.dump([], open(f"{d}/hints.json", "w"))
+        _cut_many(video, [(w["f0"], w["f1"], f"{job}/{w['dir']}/clip.mp4", SCOUT_STEP) for w in wins])
         np.savez(f"{job}/ball.npz", ball=ball, C=np.array(C))
         p = dict(video_frames=T, size=[W, H], players=players, ball_frames=int(np.isfinite(ball[:, 0]).sum()), scout=True, everyone=bool(everyone),
                  bounces=[e["frame"] for e in events if e["kind"] == "bounce"], windows=wins,
@@ -114,7 +115,7 @@ def plan(video, job, players=1, progress=lambda msg: None, scout=False, everyone
         w["focus"] = [int(f - w["f0"]), float(ball[g, 0]), float(ball[g, 1])] if g is not None else None
         d = f"{job}/w{k:02d}"; os.makedirs(d, exist_ok=True); w["dir"] = f"w{k:02d}"
         json.dump([int(x - w["f0"]) for x in w["hits"]], open(f"{d}/hints.json", "w"))
-        _cut(video, w["f0"], w["f1"], f"{d}/clip.mp4")
+    _cut_many(video, [(w["f0"], w["f1"], f"{job}/{w['dir']}/clip.mp4", 1) for w in wins])
     np.savez(f"{job}/ball.npz", ball=ball, C=np.array(C))
     p = dict(video_frames=T, size=[W, H], players=players, ball_frames=int(np.isfinite(ball[:, 0]).sum()),
              bounces=[e["frame"] for e in events if e["kind"] == "bounce"], windows=wins,
@@ -123,11 +124,45 @@ def plan(video, job, players=1, progress=lambda msg: None, scout=False, everyone
     return p
 
 
+_ENC = ["-r", "30", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p"]
+CUT_TOGETHER = 4    # clips written in one reading of the video. Each is its own encoder: six at once at 2346 x 1320 took 2.2 GB, one 0.5 GB
+
+
+def _pick(f0, f1, step=1):
+    return f"between(n\\,{f0}\\,{f1})" + (f"*not(mod(n-{f0}\\,{step}))" if step > 1 else "")
+
+
 def _cut(video, f0, f1, out, step=1):
     """Frames f0..f1 of the video as a clip of their own; with step 2, every other frame."""
-    pick = f"between(n\\,{f0}\\,{f1})" + (f"*not(mod(n-{f0}\\,{step}))" if step > 1 else "")
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-vf", f"select='{pick}',setpts=N/30/TB",
-                    "-r", "30", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", out], check=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-vf", f"select='{_pick(f0, f1, step)}',setpts=N/30/TB"] + _ENC + [out], check=True)
+
+
+def _cut_many(video, cuts):
+    """The clips _cut would make, for cuts = [(f0, f1, out, step)], reading the video once for every CUT_TOGETHER of
+    them instead of once each. _cut reads the whole video to find its frames, so eight clips of a 33-second video took
+    75 seconds one by one and 35 this way on two cores; when the swings' clips are cut, every GPU of the job is waiting.
+    Anything going wrong with a shared reading falls back to cutting its clips one by one."""
+    for i in range(0, len(cuts), CUT_TOGETHER):
+        part = cuts[i:i + CUT_TOGETHER]
+        try:
+            if len(part) < 2 or not os.path.exists(video):
+                raise ValueError("one by one")
+            n = len(part)
+            graph = f"[0:v]split={n}" + "".join(f"[i{j}]" for j in range(n)) + ";" + ";".join(
+                f"[i{j}]select='{_pick(f0, f1, step)}',setpts=N/30/TB[o{j}]" for j, (f0, f1, out, step) in enumerate(part))
+            cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-filter_complex", graph]
+            for j, (f0, f1, out, step) in enumerate(part):
+                cmd += ["-map", f"[o{j}]"] + _ENC + [out + ".part.mp4"]
+            subprocess.run(cmd, check=True)
+            for f0, f1, out, step in part:
+                os.replace(out + ".part.mp4", out)
+        except Exception:
+            for f0, f1, out, step in part:
+                try:
+                    os.remove(out + ".part.mp4")
+                except OSError:
+                    pass
+                _cut(video, f0, f1, out, step)
 
 
 SCOUT_LEN = 120     # frames of the video in one scouting piece (4 seconds)
@@ -318,7 +353,7 @@ def swing_plan(job, video, fps_real=30.0, progress=lambda msg: None):
     for k, w in enumerate(wins):
         d = f"{job}/w{k:02d}"; os.makedirs(d, exist_ok=True); w["dir"] = f"w{k:02d}"
         json.dump([int(x - w["f0"]) for x in w["hits"]], open(f"{d}/hints.json", "w")); open(f"{d}/scouted", "w").write("1")
-        _cut(video, w["f0"], w["f1"], f"{d}/clip.mp4")
+    _cut_many(video, [(w["f0"], w["f1"], f"{job}/{w['dir']}/clip.mp4", 1) for w in wins])       # every GPU of the job waits for this: one reading of the video, not one per clip
     p.pop("scout", None)
     p.update(scouted=True, swings=[int(x) for x in swings], paddle_hand="right" if hand == 0 else "left", windows=wins, players_followed=per,
              scout_pieces=len(p["windows"]), scout_followed=followed, scout_missed=missed,
