@@ -167,37 +167,78 @@ def find_swings(speed, fps_real=30.0):
     return out
 
 
-def swing_plan(job, video, fps_real=30.0, progress=lambda msg: None):
-    """After scouting: find the tapped player's swings from their wrist speed, and replace the plan's scouting
-    pieces with a clip around each swing (neighbouring swings share one). Returns the new plan."""
-    p = json.load(open(f"{job}/plan.json")); T = p["video_frames"]
-    sp = np.full((T, 2), np.nan); wr = np.full((T, 2, 2), np.nan)
+def wrist_speeds(job, p):
+    """Both wrists of the followed player through the whole stretch, from the scouting pieces' shot.npz.
+    Returns (speed, where): speed[frame, hand] relative to the hips, per video-second (hand 0 right, 1 left), and
+    where[frame, hand] the wrist's place in the picture; NaN where the player was not followed.
+    The pieces are joined before the speed is taken, so a swing that straddles two pieces is read like any other
+    (each piece on its own gave a one-sided, halved reading at its first and last frame)."""
+    T = p["video_frames"]; rel = np.full((T, 2, 3), np.nan); wr = np.full((T, 2, 2), np.nan)
     for w in p["windows"]:
         f = f"{job}/{w['dir']}/shot.npz"
         if not os.path.exists(f):
             continue
         Z = np.load(f, allow_pickle=True); K = Z["pred_keypoints_3d"][0].astype(float); K2 = Z["pred_keypoints_2d"][0].astype(float); st = w.get("step", 1)
-        rel = K[:, [41, 62]] - K[:, [9, 10]].mean(1, keepdims=True)            # both wrists, relative to the hips
-        k = np.ones(3) / 3
-        rel = np.stack([[np.convolve(np.pad(rel[:, h, c], 1, mode="edge"), k, mode="valid") for c in range(3)] for h in range(2)], 0).transpose(2, 0, 1)
-        v = np.linalg.norm(np.gradient(rel, axis=0), axis=2) * 30.0 / st      # per video-second
-        for i in range(len(K)):
-            g = w["f0"] + i * st
-            if g < T:
-                sp[g] = v[i]; wr[g, 0] = K2[i, 41]; wr[g, 1] = K2[i, 62]
-    # The faster wrist at each moment: the paddle can be in either hand, or both, and which hand is not known yet.
-    both = np.where(np.isfinite(sp).all(1), np.nanmax(np.nan_to_num(sp, nan=-1.0), axis=1), np.nan)
-    swings = find_swings(both, fps_real)
-    lead = [int(np.nanargmax(np.nan_to_num(sp[max(0, f - 2):f + 3], nan=-1.0).max(0))) for f in swings]      # which wrist led each swing
-    hand = int(round(np.mean(lead))) if lead else 0
+        g = w["f0"] + np.arange(len(K)) * st; ok = g < T
+        rel[g[ok]] = (K[:, [41, 62]] - K[:, [9, 10]].mean(1, keepdims=True))[ok]            # both wrists, relative to the hips
+        wr[g[ok], 0] = K2[ok, 41]; wr[g[ok], 1] = K2[ok, 62]
+    sp = np.full((T, 2), np.nan)
+    have = np.where(np.isfinite(rel).all((1, 2)))[0]
+    if len(have) < 2:
+        return sp, wr
+    gap = np.diff(have); step = int(np.median(gap))
+    for run in np.split(have, np.where(gap > 2 * step)[0] + 1):       # a stretch followed without a break
+        if len(run) < 3:
+            continue
+        r = rel[run]; k = np.ones(3) / 3
+        r = np.stack([[np.convolve(np.pad(r[:, h, c], 1, mode="edge"), k, mode="valid") for c in range(3)] for h in range(2)], 0).transpose(2, 0, 1)
+        sp[run] = np.linalg.norm(np.gradient(r, run.astype(float), axis=0), axis=2) * 30.0      # per video-second
+    return sp, wr
+
+
+def swing_clips(swings, T):
+    """A clip round each swing; neighbouring swings share one until it would grow past CLIP_MAX. No two clips share
+    a frame, so no hit can be found twice."""
     wins = []
     for f in swings:
         f0 = max(0, f - BEFORE); f1 = min(T - 1, f + SWING_AFTER)
         if wins and f0 <= wins[-1]["f1"] + 5 and f1 - wins[-1]["f0"] < CLIP_MAX:
             wins[-1]["f1"] = f1; wins[-1]["hits"].append(f)
-        else:
-            wins.append(dict(f0=f0, f1=f1, hits=[f]))
+            continue
+        if wins and f0 <= wins[-1]["f1"]:               # the last clip is full: end it before this swing and start afresh
+            wins[-1]["f1"] = min(wins[-1]["f1"], max(wins[-1]["hits"][-1] + 4, f - 10)); f0 = wins[-1]["f1"] + 1
+        wins.append(dict(f0=f0, f1=f1, hits=[f]))
+    return wins
+
+
+def swing_plan(job, video, fps_real=30.0, progress=lambda msg: None):
+    """After scouting: find the tapped player's swings from their wrist speed, and replace the plan's scouting
+    pieces with a clip around each swing (neighbouring swings share one). Returns the new plan.
+    The plan also says how the scouting went (pieces, pieces the player was followed in, and why not in the others),
+    so that "no swings" can be told from "your player was never found"."""
+    import re, shutil
+    p = json.load(open(f"{job}/plan.json")); T = p["video_frames"]
+    followed = 0; missed = {}
+    for w in p["windows"]:
+        if os.path.exists(f"{job}/{w['dir']}/shot.npz"):
+            followed += 1
+            continue
+        try:
+            why = open(f"{job}/{w['dir']}/skip.txt").read().split("(")[0].strip()[:80] or "unknown"
+        except OSError:
+            why = "not analysed"
+        missed[why] = missed.get(why, 0) + 1
+    sp, wr = wrist_speeds(job, p)
+    # The faster wrist at each moment: the paddle can be in either hand, or both, and which hand is not known yet.
+    both = np.where(np.isfinite(sp).all(1), np.nanmax(np.nan_to_num(sp, nan=-1.0), axis=1), np.nan)
+    swings = find_swings(both, fps_real)
+    lead = [int(np.nanargmax(np.nan_to_num(sp[max(0, f - 2):f + 3], nan=-1.0).max(0))) for f in swings]      # which wrist led each swing
+    hand = int(round(np.mean(lead))) if lead else 0
+    wins = swing_clips(swings, T)
     progress(f"Cutting a clip around each of {len(swings)} swings")
+    for x in os.listdir(job):                          # nothing left over from an earlier, different cut may pass for a result
+        if re.fullmatch(r"w\d+", x):
+            shutil.rmtree(f"{job}/{x}", ignore_errors=True)
     known = np.where(np.isfinite(wr[:, hand, 0]))[0]
     for k, w in enumerate(wins):
         f = w["hits"][0]; g = known[np.argmin(np.abs(known - f))]; hw = lead[swings.index(f)]
@@ -207,6 +248,7 @@ def swing_plan(job, video, fps_real=30.0, progress=lambda msg: None):
         _cut(video, w["f0"], w["f1"], f"{d}/clip.mp4")
     p.pop("scout", None)
     p.update(scouted=True, swings=[int(x) for x in swings], paddle_hand="right" if hand == 0 else "left", windows=wins,
+             scout_pieces=len(p["windows"]), scout_followed=followed, scout_missed=missed,
              scout_frames=p.get("gpu_frames", 0), gpu_frames=int(sum(w["f1"] - w["f0"] + 1 for w in wins)))
     json.dump(p, open(f"{job}/plan.json", "w"), indent=1)
     return p
@@ -299,6 +341,35 @@ def flights(job, video, fps_real=None):
     return info
 
 
+SWING_HIT = 15      # frames: a hit this close to a swing's fastest moment is that swing's hit
+
+
+def swing_report(job, p, rows):
+    """Every swing of the followed player, with what became of it: a hit (the ball was seen at the paddle; it is in
+    the table and the video), or not, and why not. A swing is never dropped without a word: with loose balls about,
+    the ball tracker often does not see the ball at the paddle, and the user asked to see their own swings."""
+    hits = [e for e in rows if e.get("event") == "hit"]; used = set(); out = []
+    for w in p["windows"]:
+        d = f"{job}/{w['dir']}"
+        if os.path.exists(f"{d}/skip.txt"):
+            why = "clip set aside: " + open(f"{d}/skip.txt").read().split("(")[0].strip()[:120]
+        elif not os.path.exists(f"{d}/shot.npz"):
+            why = "clip not analysed"
+        elif not os.path.exists(f"{d}/shots.json"):
+            why = "clip could not be read"
+        else:
+            why = "ball not seen at the paddle"
+        for f in w["hits"]:
+            near = [(abs(e["frame"] - f), k) for k, e in enumerate(hits) if e.get("clip") == w["dir"] and k not in used and abs(e["frame"] - f) <= SWING_HIT]
+            r = dict(frame=int(f), t=round(f / 30, 2), clip=w["dir"], hit=bool(near))
+            if near:
+                k = min(near)[1]; used.add(k); r["hit_frame"] = int(hits[k]["frame"])
+            else:
+                r["why"] = why
+            out.append(r)
+    return out
+
+
 def merge(job):
     p = json.load(open(f"{job}/plan.json")); rows = []; parts = []
     for w in p["windows"]:
@@ -314,8 +385,11 @@ def merge(job):
         rows.append(dict(frame=int(b), t=round(b / 30, 2), event="bounce"))
     rows.sort(key=lambda e: e["frame"])
     from version import VERSION, UPDATED
-    json.dump(dict(version=VERSION, updated=UPDATED, video_frames=p["video_frames"], gpu_frames=p["gpu_frames"], events=rows),
-              open(f"{job}/shots.json", "w"), indent=1)
+    out = dict(version=VERSION, updated=UPDATED, video_frames=p["video_frames"], gpu_frames=p["gpu_frames"], events=rows)
+    if p.get("scouted"):
+        out["swings"] = swing_report(job, p, rows)
+        out["followed"] = dict(pieces=p.get("scout_pieces"), with_player=p.get("scout_followed"), missed=p.get("scout_missed"))
+    json.dump(out, open(f"{job}/shots.json", "w"), indent=1)
     if parts:
         sizes = []
         import cv2
