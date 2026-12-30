@@ -707,8 +707,12 @@ def analyze():
             import hits_first
             prm = json.load(open(f"{d}/params.json"))
             _write_status(job, step="Finding your player's swings", pct=40)
+            with _LOCK:                                        # the other GPUs' results are in their saves, not in this
+                data.commit()                                  # container's copy: save ours, then take in theirs. Nothing of
+                data.reload()                                  # this job is open here now (the pieces are all done).
+            seen = sum(os.path.exists(f"{d}/{w['dir']}/shot.npz") for w in p["windows"])
             p2 = hits_first.swing_plan(d, f"{d}/clip.mp4", None if prm.get("slowmo") else 30.0)
-            _write_status(job, candidates=len(p2.get("swings", [])), step=f"Found {len(p2.get('swings', []))} swings", pct=42)
+            _write_status(job, candidates=len(p2.get("swings", [])), step=f"Found {len(p2.get('swings', []))} swings", pct=42, scout_pieces=len(p["windows"]), scout_pieces_with_player=seen)
             data.commit()                                      # the new clips, for the other GPUs to see
             return run_hits(job, d)
         _write_status(job, state="gpu_done", step="Reading each shot", pct=75)

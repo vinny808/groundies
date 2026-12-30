@@ -16,13 +16,13 @@ class FindSwings(unittest.TestCase):
         self.assertEqual(HF.find_swings(speeds(600, [100, 220, 400])), [100, 220, 400])
 
     def test_walking_about_is_not_a_swing(self):
-        self.assertEqual(HF.find_swings(speeds(600, [100, 300], top=1.8)), [])              # under SWING_MIN at real speed
+        self.assertEqual(HF.find_swings(speeds(600, [100, 300], top=1.2)), [])              # under SWING_MIN at real speed
 
     def test_slow_motion_uses_only_the_clips_own_scale(self):
-        self.assertEqual(HF.find_swings(speeds(600, [100, 300], top=1.8), fps_real=None), [100, 300])
+        self.assertEqual(HF.find_swings(speeds(600, [100, 300], top=1.2), fps_real=None), [100, 300])
 
     def test_a_small_waggle_beside_real_swings_is_left_out(self):
-        s = speeds(600, [100, 300]) + speeds(600, [200], top=3.2, base=0)
+        s = speeds(600, [100, 300]) + speeds(600, [200], top=2.6, base=0)
         self.assertEqual(HF.find_swings(s), [100, 300])
 
     def test_gaps_in_the_scouting_do_not_break_it(self):

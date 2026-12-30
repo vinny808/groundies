@@ -132,7 +132,9 @@ def _cut(video, f0, f1, out, step=1):
 
 SCOUT_LEN = 120     # frames of the video in one scouting piece (4 seconds)
 SCOUT_STEP = 2      # the scout looks at every other frame
-SWING_MIN = 2.5     # metres a second: a wrist moving slower than this, relative to the hips, is not a swing (real-speed video)
+SWING_MIN = 1.5     # metres a second: a wrist moving slower than this, relative to the hips, is not a swing (real-speed video).
+#                     Low on purpose: dinks and blocks are short strokes, and the body model at half frame rate reads slow
+#                     (on the one real drill clip tried, 95% of frames were under 2.2 and the fastest was 5.6).
 SWING_APART = 18    # frames: two swings are at least this far apart
 SWING_AFTER = 34    # frames kept after a swing's fastest moment
 CLIP_MAX = 200      # frames: neighbouring swings share a clip until it would grow past this
@@ -141,7 +143,7 @@ CLIP_MAX = 200      # frames: neighbouring swings share a clip until it would gr
 def find_swings(speed, fps_real=30.0):
     """Frames where the paddle hand is at its fastest in a swing. speed: the hand's speed relative to the hips for
     every frame (metres a second if fps_real is known, else per video-second of slow motion; NaN where unknown).
-    A swing is a local peak that stands out: at least half the clip's own fast swings (the middle one of its three
+    A swing is a local peak that stands out: at least 0.4 of the clip's own fast swings (the middle one of its three
     fastest peaks, each well above the clip's usual level), and on
     real-speed video at least SWING_MIN. Slow-motion video has no known speeds, so only the first rule applies."""
     s = np.asarray(speed, float); ok = np.isfinite(s)
@@ -154,7 +156,7 @@ def find_swings(speed, fps_real=30.0):
     if not tops:
         return []
     best = np.sort([s[i] for i in tops])[::-1][:3]                               # the clip's own fast swings
-    bar = 0.5 * float(np.median(best))
+    bar = 0.4 * float(np.median(best))
     if fps_real:
         bar = max(bar, SWING_MIN)
     peaks = [i for i in tops if s[i] >= bar]
@@ -183,9 +185,11 @@ def swing_plan(job, video, fps_real=30.0, progress=lambda msg: None):
             g = w["f0"] + i * st
             if g < T:
                 sp[g] = v[i]; wr[g, 0] = K2[i, 41]; wr[g, 1] = K2[i, 62]
-    seen = np.isfinite(sp[:, 0])
-    hand = 0 if not seen.any() or np.percentile(sp[seen, 0], 95) >= np.percentile(sp[seen, 1], 95) else 1
-    swings = find_swings(sp[:, hand], fps_real)
+    # The faster wrist at each moment: the paddle can be in either hand, or both, and which hand is not known yet.
+    both = np.where(np.isfinite(sp).all(1), np.nanmax(np.nan_to_num(sp, nan=-1.0), axis=1), np.nan)
+    swings = find_swings(both, fps_real)
+    lead = [int(np.nanargmax(np.nan_to_num(sp[max(0, f - 2):f + 3], nan=-1.0).max(0))) for f in swings]      # which wrist led each swing
+    hand = int(round(np.mean(lead))) if lead else 0
     wins = []
     for f in swings:
         f0 = max(0, f - BEFORE); f1 = min(T - 1, f + SWING_AFTER)
@@ -196,8 +200,8 @@ def swing_plan(job, video, fps_real=30.0, progress=lambda msg: None):
     progress(f"Cutting a clip around each of {len(swings)} swings")
     known = np.where(np.isfinite(wr[:, hand, 0]))[0]
     for k, w in enumerate(wins):
-        f = w["hits"][0]; g = known[np.argmin(np.abs(known - f))]
-        w["focus"] = [int(f - w["f0"]), float(wr[g, hand, 0]), float(wr[g, hand, 1])]      # the swinging hand: the GPU step follows whoever is there
+        f = w["hits"][0]; g = known[np.argmin(np.abs(known - f))]; hw = lead[swings.index(f)]
+        w["focus"] = [int(f - w["f0"]), float(wr[g, hw, 0]), float(wr[g, hw, 1])]      # the swinging hand: the GPU step follows whoever is there
         d = f"{job}/w{k:02d}"; os.makedirs(d, exist_ok=True); w["dir"] = f"w{k:02d}"
         json.dump([int(x - w["f0"]) for x in w["hits"]], open(f"{d}/hints.json", "w"))
         _cut(video, w["f0"], w["f1"], f"{d}/clip.mp4")
