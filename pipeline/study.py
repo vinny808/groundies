@@ -148,7 +148,10 @@ class Scene:
         hits = z["hits"]
         if not len(hits):
             raise SystemExit(f"{d}: no hit in this clip")
-        self.fh, self.p = int(hits[0][0]), int(hits[0][1])
+        hk = int(os.environ.get("STUDY_HIT", "0"))             # which of the clip's hits, in order
+        if hk >= len(hits):
+            raise SystemExit(f"{d}: no such hit ({hk})")
+        self.fh, self.p = int(hits[hk][0]), int(hits[hk][1])
         p = self.p
         if f"Gw{p}" not in z.files:
             raise SystemExit(f"{d}: no paddle hand found for the player who hit")

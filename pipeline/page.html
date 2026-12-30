@@ -76,6 +76,11 @@
         <div><label>Length (seconds, up to <span id="maxv">__WHOLE_MAX__</span>)</label><input type="number" id="len" min="1" step="1" value="30" inputmode="numeric"></div>
       </div>
       <label class="check"><input type="checkbox" id="slowmo"><span>This video is already slow motion (a replay or slow-mo recording). Leave off for normal-speed video.</span></label>
+      <div id="whoBox">
+        <button class="ghost" id="whoPick">Choose which player to follow (optional)</button>
+        <canvas id="whoCanvas" class="hidden" style="width:100%; border-radius:10px; margin-top:10px; touch-action:manipulation;"></canvas>
+        <div id="whoMsg" class="msg dim"></div>
+      </div>
       <button id="go">Analyze</button>
       <p class="dim" id="costNote" style="font-size:14px;margin:8px 0 0"></p>
     </div>
@@ -193,32 +198,81 @@ async function tryCode() {
 $("saveCode").onclick = () => { code = $("code").value.trim(); if (code) tryCode(); };
 if (code) tryCode();
 
+let who = null;            // the player tapped to follow: { x, y } as shares of the picture, t seconds into the file
 function fitLength() {
   const m = mode(), max = MAXES[m], dur = $("preview").duration, st = parseFloat($("start").value) || 0;
   $("maxv").textContent = max; $("len").max = max;
   const left = isFinite(dur) ? Math.max(1, Math.floor(dur - st)) : max;
   $("len").value = m === "hits" ? Math.min(max, left) : Math.min(8, left);
-  $("costNote").textContent = m === "hits"
-    ? "Uses your Modal credit: roughly 2 to 3 cents per hit found. Takes a few minutes for the first hit, then about 2 minutes per hit."
-    : "Uses your Modal credit: about 10 to 20 cents for 12 seconds. Takes roughly 5 to 12 minutes.";
+  costNote();
+}
+function costNote() {
+  const m = mode(), secs = parseFloat($("len").value) || 0;
+  $("costNote").textContent = m !== "hits" ? "Uses your Modal credit: about 10 to 20 cents for 12 seconds. Takes roughly 5 to 12 minutes."
+    : who
+      ? "Uses your Modal credit. Following one player costs more: the whole stretch is gone through first to find their swings (an estimate, not yet measured: about half a cent per second of video, so around " + Math.max(1, Math.round(secs * 0.5)) + " cents here), then roughly 2 to 3 cents per swing. The one run so far took about 20 minutes for 43 seconds of video."
+      : "Uses your Modal credit: roughly 2 to 3 cents per hit found. Takes a few minutes for the first hit, then about 2 minutes per hit.";
+}
+function whoOutside() {            // was the player chosen at a moment outside the stretch that will be analysed?
+  if (!who) return false;
+  const st = parseFloat($("start").value) || 0, len = parseFloat($("len").value) || 0;
+  return who.t < st - 0.05 || (len > 0 && who.t > st + len + 0.05);
 }
 $("file").onchange = () => {
   const f = $("file").files[0]; $("pickMsg").textContent = "";
   if (!f) return;
-  $("preview").src = URL.createObjectURL(f); $("start").value = 0; show("trim");
+  $("preview").src = URL.createObjectURL(f); $("start").value = 0; show("trim"); clearWho();
   $("preview").onloadedmetadata = fitLength; fitLength();
 };
 document.querySelectorAll("input[name=mode]").forEach(r => r.onchange = fitLength);
+document.querySelectorAll("input[name=mode]").forEach(r => r.addEventListener("change", () => show("whoBox", mode() === "hits")));
+// Choose a player: freeze the frame showing in the preview, and take one tap on the player to follow. Only hits by
+// that player are analysed (recognised by their clothes). Whole-video mode only.
+function drawWho() {
+  const c = $("whoCanvas"), v = $("preview"), g = c.getContext("2d");
+  c.width = v.videoWidth; c.height = v.videoHeight; g.drawImage(v, 0, 0);
+  if (who) {
+    const r = Math.max(14, c.width / 45);
+    g.lineWidth = Math.max(4, c.width / 240); g.strokeStyle = "#ffe14a"; g.beginPath(); g.arc(who.x * c.width, who.y * c.height, r, 0, 7); g.stroke();
+    g.strokeStyle = "#000"; g.lineWidth = 2; g.beginPath(); g.arc(who.x * c.width, who.y * c.height, r + g.lineWidth * 2, 0, 7); g.stroke();
+  }
+}
+function clearWho(msg) { who = null; show("whoCanvas", false); $("whoMsg").textContent = msg || ""; $("whoPick").textContent = "Choose which player to follow (optional)"; costNote(); }
+$("whoPick").onclick = () => {
+  const v = $("preview");
+  if (!v.videoWidth) return;
+  if (who) return clearWho("Following whoever hits the ball.");
+  v.pause(); who = null; drawWho(); show("whoCanvas");
+  $("whoMsg").textContent = "Tap the player to follow, on the middle of their body. To use another moment, move the video above and press the button again.";
+  $("whoCanvas").dataset.t = v.currentTime;
+};
+$("whoCanvas").addEventListener("click", e => {
+  const c = $("whoCanvas"), b = c.getBoundingClientRect();
+  who = { x:(e.clientX - b.left) / b.width, y:(e.clientY - b.top) / b.height, t:parseFloat(c.dataset.t) || 0 };
+  drawWho(); $("whoPick").textContent = "Stop following one player";
+  const out = whoOutside();
+  $("whoMsg").textContent = out ? "That moment is outside the stretch you chose above. Move the video inside it and choose again."
+    : "Only this player's swings will be looked for. They are recognised by the colours of their clothes, so it will not work if another player is dressed the same.";
+  if (out) { who = null; drawWho(); $("whoPick").textContent = "Choose which player to follow (optional)"; }
+  costNote();
+});
+["start", "len"].forEach(id => $(id).addEventListener("input", costNote));
+
 $("useNow").onclick = () => { $("start").value = $("preview").currentTime.toFixed(1); fitLength(); };
 
 $("go").onclick = async () => {
   const f = $("file").files[0]; if (!f) return;
   const m = mode(), secs = Math.max(1, Math.min(MAXES[m], parseFloat($("len").value) || 1));
   if (f.size > 600e6) { $("pickMsg").textContent = "That file is over 600 MB. Trim it on your phone first."; return; }
+  if (m === "hits" && whoOutside()) {       // the stretch was moved after the player was chosen: that frame is no longer in it
+    clearWho("The moment you chose your player at is no longer inside the stretch above. Choose the player again, or press Analyze to follow whoever hits the ball.");
+    return;
+  }
   $("go").disabled = true; show("pickCard", false); show("libCard", false); show("progCard"); show("resCard", false); asked = {}; awake(true);
   $("progTitle").textContent = "Uploading"; $("progStep").className = "msg"; $("progStep").textContent = "Uploading " + (f.size/1e6).toFixed(0) + " MB"; $("progBar").style.width = "0%"; $("progTime").textContent = ""; t0 = Date.now();
   try {
     const q = new URLSearchParams({ start:$("start").value||"0", seconds:secs, slowmo:$("slowmo").checked?1:0, mode:m, name:f.name });
+    if (who && m === "hits") { q.set("who_x", who.x.toFixed(4)); q.set("who_y", who.y.toFixed(4)); q.set("who_t", Math.max(0, who.t - (parseFloat($("start").value) || 0)).toFixed(2)); }
     const { job } = await upload("api/upload?" + q, f, (sent, total) => {
       const el = (Date.now() - t0) / 1000, rate = sent / Math.max(el, 0.5), left = (total - sent) / Math.max(rate, 1);
       $("progBar").style.width = Math.round(100 * sent / total) + "%";
@@ -290,7 +344,7 @@ async function done(job, s) {
   show("which", !!m.study && !m.no_video);
   $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o.dataset.which === "video"));
   const secs = Math.round((m.frames || 0) / 30);
-  $("summary").textContent = m.mode === "hits"
+  $("summary").textContent = m.mode === "hits" && m.swings != null ? followedText(m, secs) : m.mode === "hits"
     ? (m.hits ? m.hits + " hit" + (m.hits === 1 ? "" : "s") + " found in " + secs + " s of video" : "No hits were found in " + secs + " s of video")
       + (m.candidates > m.hits ? " (" + (m.candidates - m.hits) + " other moment" + (m.candidates - m.hits === 1 ? "" : "s") + " checked and set aside)" : "") + ". Used " + (m.gpu_seconds || 0) + " s of GPU time."
     : (m.players||0) + " player" + (m.players===1?"":"s") + " tracked over " + (m.frames||0) + " frames. Took " + (m.gpu_seconds||"?") + " s of GPU time.";
@@ -301,8 +355,26 @@ async function done(job, s) {
   show("progCard", false); show("resCard"); t0 = 0;
 }
 
+// A followed player: say what was and was not done, in order: were they found, how many swings, how many with the ball.
+function followedText(m, secs) {
+  const n = (k, w) => k + " " + w + (k === 1 ? "" : "s"), used = " Used " + (m.gpu_seconds || 0) + " s of GPU time.";
+  if (!m.followed_pieces) {
+    const why = Object.keys(m.not_followed || {}).join("; ");
+    return "The player you chose could not be found in the video, so nothing was analysed" + (/tap was not on a player/.test(why) ? ": no person was found where you tapped. Tap the middle of their body, on a frame where they stand clear of other people." : ". They are recognised by the colours of their clothes; another player dressed alike, or very different light, stops it.") + used;
+  }
+  let t = "Followed your player through " + m.followed_pieces + " of " + m.pieces + " parts of the " + secs + " s of video"
+    + (m.followed_pieces < m.pieces ? " (not recognised in the other " + (m.pieces - m.followed_pieces) + ": any swing there was missed)" : "") + ". ";
+  if (!m.swings) return t + "No swings were found." + used;
+  const lost = m.swings - m.swing_hits;
+  t += n(m.swings, "swing") + " found. " + (m.swing_hits ? "The ball was seen at the paddle in " + m.swing_hits + " of them: " + (m.swing_hits === 1 ? "that is the hit" : "those are the hits") + " in the video" : "The ball was not seen at the paddle in any of them, so there is no video") + ".";
+  if (lost) t += " The other " + lost + " " + (lost === 1 ? "is" : "are") + " listed below as swings only: either no ball was hit (walking, picking a ball up), or the ball tracker lost the ball, which happens with loose balls on the court.";
+  if (m.hits > m.swing_hits) t += " " + n(m.hits - m.swing_hits, "more hit") + " in the table " + (m.hits - m.swing_hits === 1 ? "was" : "were") + " found from the ball alone.";
+  return t + " Soft shots can be missed: on the one clip checked by eye, 2 of 12 were." + used;
+}
+
 function table(d, m) {
-  const ev = d.events || []; if (!ev.length) return;
+  const lone = (d.swings || []).filter(x => !x.hit).map(x => ({ t:x.t, event:"swing", why:x.why }));
+  const ev = (d.events || []).concat(lone).sort((a, b) => a.t - b.t); if (!ev.length) return;
   const cell = t => { const td = document.createElement("td"); td.textContent = t; return td; };
   const tb = $("shots"); tb.textContent = "";
   const hr = document.createElement("tr"); ["Time","Event","Who","Shot","Ball","Face","Hand","Feet","Into ball","Contact","Lands"].forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.appendChild(th); }); tb.appendChild(hr);
@@ -311,9 +383,9 @@ function table(d, m) {
     const tr = document.createElement("tr");
     const hit = e.event === "hit";
     if (hit && e.speed_mph == null) missing++;
-    tr.appendChild(cell(e.t.toFixed(2) + " s")); tr.appendChild(cell(hit ? "Hit" : "Bounce"));
+    tr.appendChild(cell(e.t.toFixed(2) + " s")); tr.appendChild(cell(hit ? "Hit" : e.event === "swing" ? "Swing, no hit confirmed" : "Bounce"));
     tr.appendChild(cell(hit ? (e.hitter_side ? e.hitter_side[0].toUpperCase() + e.hitter_side.slice(1) + " side" : (e.player || "")) : ""));
-    tr.appendChild(cell(hit ? [e.wing && !/unclear/.test(e.wing) ? e.wing : "", e.shot].filter(Boolean).join(" ") : (e.zone || "")));
+    tr.appendChild(cell(hit ? [e.wing && !/unclear/.test(e.wing) ? e.wing : "", e.shot].filter(Boolean).join(" ") : e.event === "swing" ? (e.why || "") : (e.zone || "")));
     tr.appendChild(cell(e.speed_mph != null ? e.speed_mph + " mph" : ""));
     tr.appendChild(cell(hit ? (e.face_confidence === "good" || e.face_confidence === "likely" ? (e.face_word === "square" ? "square" : (e.face_confidence === "likely" ? "about " : "") + Math.abs(e.face_deg) + "° " + e.face_word) : e.face_confidence === "range" ? e.face_word + " " + Math.min(Math.abs(e.face_deg), Math.abs(e.face_other_reading_deg)) + "–" + Math.max(Math.abs(e.face_deg), Math.abs(e.face_other_reading_deg)) + "°" : e.face_confidence ? "not clear" : "") : "")).title = hit && e.face_why ? e.face_why : "";
     tr.appendChild(cell(e.hand_speed_mph != null && e.hand_speed_is_real ? Math.round(e.hand_speed_mph) + " mph" : ""));

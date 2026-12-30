@@ -1,0 +1,199 @@
+"""Checks for finding the tapped player's swings from their wrist speed (hits_first.find_swings, swing_plan, _cut)."""
+import json, os, tempfile, unittest
+import numpy as np
+import hits_first as HF
+
+
+def speeds(T, peaks, top=9.0, base=0.6):
+    s = np.full(T, float(base))
+    for f in peaks:
+        s += (top - base) * np.exp(-0.5 * ((np.arange(T) - f) / 3.0) ** 2)
+    return s
+
+
+class FindSwings(unittest.TestCase):
+    def test_finds_each_swing_once(self):
+        self.assertEqual(HF.find_swings(speeds(600, [100, 220, 400])), [100, 220, 400])
+
+    def test_walking_about_is_not_a_swing(self):
+        self.assertEqual(HF.find_swings(speeds(600, [100, 300], top=1.2)), [])              # under SWING_MIN at real speed
+
+    def test_slow_motion_uses_only_the_clips_own_scale(self):
+        self.assertEqual(HF.find_swings(speeds(600, [100, 300], top=1.2), fps_real=None), [100, 300])
+
+    def test_a_small_waggle_beside_real_swings_is_left_out(self):
+        s = speeds(600, [100, 300]) + speeds(600, [200], top=2.6, base=0)
+        self.assertEqual(HF.find_swings(s), [100, 300])
+
+    def test_gaps_in_the_scouting_do_not_break_it(self):
+        s = speeds(600, [100, 300]); s[1::2] = np.nan                                       # the scout sees every other frame
+        self.assertEqual([round(x, -1) for x in HF.find_swings(s)], [100, 300])
+
+    def test_nothing_known_gives_nothing(self):
+        self.assertEqual(HF.find_swings(np.full(100, np.nan)), [])
+
+
+class SwingPlan(unittest.TestCase):
+    def test_clips_are_cut_round_the_swings_of_the_faster_hand(self):
+        d = tempfile.mkdtemp(); T = 360; cut = []
+        old = HF._cut; HF._cut = lambda video, f0, f1, out, step=1: cut.append((f0, f1, step))
+        try:
+            wins = []
+            for k, a0 in enumerate(range(0, T, 120)):
+                os.makedirs(f"{d}/s{k:02d}"); n = 60; K = np.zeros((1, n, 70, 3)); K2 = np.zeros((1, n, 70, 2))
+                g = a0 + np.arange(n) * 2
+                # the left wrist (62) swings at frames 100 and 290; the right (41) barely moves
+                K[0, :, 62, 0] = (np.cumsum(speeds(T, [100, 290])) / 30.0)[g]; K[0, :, 41, 0] = 0.3 * g / 30.0
+                K2[0, :, 62] = [640, 360]; K2[0, :, 41] = [100, 100]
+                np.savez(f"{d}/s{k:02d}/shot.npz", pred_keypoints_3d=K, pred_keypoints_2d=K2)
+                wins.append(dict(f0=a0, f1=a0 + 119, hits=[], step=2, dir=f"s{k:02d}", focus=None))
+            json.dump(dict(video_frames=T, size=[1280, 720], scout=True, windows=wins, gpu_frames=180), open(f"{d}/plan.json", "w"))
+            p = HF.swing_plan(d, "video.mp4")
+        finally:
+            HF._cut = old
+        self.assertEqual(p["paddle_hand"], "left"); self.assertNotIn("scout", p); self.assertTrue(p["scouted"])
+        self.assertEqual(len(p["swings"]), 2)
+        for got, want in zip(p["swings"], [100, 290]):
+            self.assertLessEqual(abs(got - want), 3)
+        self.assertEqual([w["dir"] for w in p["windows"]], ["w00", "w01"])
+        w = p["windows"][0]; self.assertEqual(w["f0"], p["swings"][0] - HF.BEFORE); self.assertEqual(w["focus"][1:], [640.0, 360.0])
+        self.assertEqual(json.load(open(f"{d}/w00/hints.json")), [HF.BEFORE]); self.assertEqual([c[2] for c in cut], [1, 1])
+
+    def test_swings_close_together_share_a_clip_until_it_gets_long(self):
+        d = tempfile.mkdtemp(); T = 600; old = HF._cut; HF._cut = lambda *a, **k: None
+        try:
+            os.makedirs(f"{d}/s00"); K = np.zeros((1, T, 70, 3)); K[0, :, 41, 0] = np.cumsum(speeds(T, [60, 110, 160, 210, 260, 310, 360])) / 30.0
+            np.savez(f"{d}/s00/shot.npz", pred_keypoints_3d=K, pred_keypoints_2d=np.zeros((1, T, 70, 2)))
+            json.dump(dict(video_frames=T, size=[1280, 720], scout=True, windows=[dict(f0=0, f1=T - 1, hits=[], step=1, dir="s00", focus=None)]), open(f"{d}/plan.json", "w"))
+            p = HF.swing_plan(d, "video.mp4")
+        finally:
+            HF._cut = old
+        self.assertEqual(len(p["swings"]), 7); self.assertGreater(len(p["windows"]), 1)
+        self.assertTrue(all(w["f1"] - w["f0"] <= HF.CLIP_MAX + HF.SWING_AFTER for w in p["windows"]))
+        self.assertEqual(sum(len(w["hits"]) for w in p["windows"]), 7)
+
+
+def scouted(d, T, right_x, pieces=None, step=2, skip=None):
+    """A job folder as the scouting leaves it: 120-frame pieces at every `step` frames, the right wrist at right_x[frame]."""
+    wins = []
+    for k, a0 in enumerate(range(0, T, 120)):
+        os.makedirs(f"{d}/s{k:02d}"); g = np.arange(a0, min(T, a0 + 120), step); n = len(g)
+        wins.append(dict(f0=a0, f1=min(T, a0 + 120) - 1, hits=[], step=step, dir=f"s{k:02d}", focus=None))
+        if skip and k in skip:
+            open(f"{d}/s{k:02d}/skip.txt", "w").write(skip[k]); continue
+        if pieces is not None and k not in pieces:
+            continue
+        K = np.zeros((1, n, 70, 3)); K[0, :, 41, 0] = right_x[g]; K2 = np.zeros((1, n, 70, 2)); K2[0, :, 41] = [640, 360]
+        np.savez(f"{d}/s{k:02d}/shot.npz", pred_keypoints_3d=K, pred_keypoints_2d=K2)
+    json.dump(dict(video_frames=T, size=[1280, 720], scout=True, windows=wins, gpu_frames=T // step), open(f"{d}/plan.json", "w"))
+
+
+class Joined(unittest.TestCase):
+    def setUp(self):
+        self.old = HF._cut; HF._cut = lambda *a, **k: None
+
+    def tearDown(self):
+        HF._cut = self.old
+
+    def test_a_swing_across_two_scouting_pieces_is_found_where_it_is(self):
+        # Fastest exactly where one piece ends and the next begins (frame 120), beside two swings well inside pieces.
+        # Reading each piece on its own halves the speed at its first and last frame and moved or lost this swing.
+        # (a soft one, 2.5 metres a second, was lost outright at frames 119, 120 and 240).
+        for top in (9.0, 2.5):
+            for at in (118, 119, 120, 121, 240):
+                d = tempfile.mkdtemp(); T = 480
+                scouted(d, T, np.cumsum(speeds(T, [60, at, 400], top=top)) / 30.0)
+                p = HF.swing_plan(d, "video.mp4")
+                self.assertEqual(len(p["swings"]), 3, (top, at))
+                self.assertLessEqual(abs(p["swings"][1] - at), 1, (top, at, p["swings"]))
+
+    def test_speed_is_the_same_at_a_join_as_inside_a_piece(self):
+        d = tempfile.mkdtemp(); T = 480
+        scouted(d, T, 3.0 * np.arange(T) / 30.0)                                              # a steady 3 metres a second
+        sp, _ = HF.wrist_speeds(d, json.load(open(f"{d}/plan.json")))
+        known = sp[np.isfinite(sp[:, 0]), 0]
+        self.assertEqual(len(known), T // 2); self.assertTrue(np.allclose(known[2:-2], 3.0, atol=1e-6))                # all but the very ends of the stretch
+        self.assertTrue(np.allclose(sp[[116, 118, 120, 122, 238, 240, 242], 0], 3.0, atol=1e-6))
+
+    def test_a_piece_the_player_was_not_followed_in_leaves_a_gap_not_a_swing(self):
+        d = tempfile.mkdtemp(); T = 600
+        scouted(d, T, np.cumsum(speeds(T, [60, 400, 520])) / 30.0 + 5.0 * (np.arange(T) >= 240), pieces={0, 1, 3, 4},
+                skip={2: "no player: the player you chose is not in this stretch"})
+        p = HF.swing_plan(d, "video.mp4")
+        self.assertEqual([round(x, -1) for x in p["swings"]], [60, 400, 520])                 # the jump over the gap is not a swing
+        self.assertEqual((p["scout_pieces"], p["scout_followed"]), (5, 4))
+        self.assertEqual(p["scout_missed"], {"no player: the player you chose is not in this stretch": 1})
+
+    def test_player_never_found_gives_no_clips_and_says_why(self):
+        d = tempfile.mkdtemp(); T = 360
+        scouted(d, T, np.zeros(T), skip={k: "no player: the tap was not on a player" for k in range(3)})
+        p = HF.swing_plan(d, "video.mp4")
+        self.assertEqual((p["swings"], p["windows"], p["scout_followed"], p["gpu_frames"]), ([], [], 0, 0))
+        self.assertEqual(p["scout_missed"], {"no player: the tap was not on a player": 3})
+
+    def test_clips_from_an_earlier_cut_are_cleared(self):
+        d = tempfile.mkdtemp(); T = 480
+        scouted(d, T, np.cumsum(speeds(T, [200])) / 30.0)
+        for k in (0, 3):
+            os.makedirs(f"{d}/w{k:02d}"); open(f"{d}/w{k:02d}/skip.txt", "w").write("left over"); open(f"{d}/w{k:02d}/shot.npz", "w").write("left over")
+        p = HF.swing_plan(d, "video.mp4")
+        self.assertEqual(len(p["windows"]), 1)
+        self.assertEqual(sorted(os.listdir(f"{d}/w00")), ["hints.json"]); self.assertFalse(os.path.exists(f"{d}/w03"))
+
+
+class Clips(unittest.TestCase):
+    def test_no_two_clips_share_a_frame_and_each_swing_is_in_exactly_one(self):
+        for gap in (18, 25, 40, 61, 62, 90):
+            sw = list(range(30, 1500, gap)); wins = HF.swing_clips(sw, 1600)
+            for a, b in zip(wins, wins[1:]):
+                self.assertGreater(b["f0"], a["f1"], gap)
+            for f in sw:
+                self.assertEqual(sum(w["f0"] <= f <= w["f1"] for w in wins), 1, (gap, f))
+            self.assertEqual(sorted(f for w in wins for f in w["hits"]), sw)
+            for w in wins:
+                self.assertTrue(all(w["f0"] <= f <= w["f1"] for f in w["hits"]))
+                self.assertLessEqual(w["f1"] - w["f0"], HF.CLIP_MAX + HF.SWING_AFTER)
+
+    def test_a_swing_alone_gets_its_wind_up_and_follow_through(self):
+        self.assertEqual(HF.swing_clips([300], 1000), [dict(f0=300 - HF.BEFORE, f1=300 + HF.SWING_AFTER, hits=[300])])
+        self.assertEqual(HF.swing_clips([5, 995], 1000), [dict(f0=0, f1=5 + HF.SWING_AFTER, hits=[5]), dict(f0=995 - HF.BEFORE, f1=999, hits=[995])])
+
+
+class Report(unittest.TestCase):
+    """merge(): every swing is accounted for, hit or not."""
+    def job(self):
+        d = tempfile.mkdtemp()
+        wins = [dict(f0=78, f1=234, hits=[100, 200], dir="w00"), dict(f0=278, f1=334, hits=[300], dir="w01"),
+                dict(f0=378, f1=434, hits=[400], dir="w02"), dict(f0=478, f1=534, hits=[500], dir="w03")]
+        json.dump(dict(video_frames=600, gpu_frames=300, bounces=[50], scouted=True, swings=[100, 200, 300, 400, 500], windows=wins,
+                       scout_pieces=5, scout_followed=4, scout_missed={"no player: the player you chose is not in this stretch": 1}), open(f"{d}/plan.json", "w"))
+        for w in wins:
+            os.makedirs(f"{d}/{w['dir']}")
+        open(f"{d}/w00/shot.npz", "w").write("x")          # two swings; the ball was seen at the paddle for the first only, 9 frames early
+        json.dump(dict(events=[dict(frame=13, event="hit", player="Blue"), dict(frame=60, event="bounce")]), open(f"{d}/w00/shots.json", "w"))
+        open(f"{d}/w01/shot.npz", "w").write("x"); json.dump(dict(events=[]), open(f"{d}/w01/shots.json", "w"))
+        open(f"{d}/w02/skip.txt", "w").write("no player: this hit was not by the player you chose (people seen: likeness 0.70 at 3 px from the ball)")
+        return d                                             # w03: nothing came back at all
+
+    def test_every_swing_is_listed_with_what_became_of_it(self):
+        d = self.job(); HF.merge(d); j = json.load(open(f"{d}/shots.json")); sw = j["swings"]
+        self.assertEqual([s["frame"] for s in sw], [100, 200, 300, 400, 500])
+        self.assertEqual([s["hit"] for s in sw], [True, False, False, False, False]); self.assertEqual(sw[0]["hit_frame"], 91)
+        self.assertEqual(sw[1]["why"], "ball not seen at the paddle"); self.assertEqual(sw[2]["why"], "ball not seen at the paddle")
+        self.assertEqual(sw[3]["why"], "clip set aside: no player: this hit was not by the player you chose"); self.assertEqual(sw[4]["why"], "clip not analysed")
+        self.assertEqual([e["event"] for e in j["events"]], ["bounce", "hit"])                     # the table of hits itself is unchanged
+        self.assertEqual(j["followed"]["pieces"], 5); self.assertEqual(j["followed"]["with_player"], 4)
+
+    def test_one_hit_is_not_counted_for_two_swings(self):
+        d = self.job(); p = json.load(open(f"{d}/plan.json")); p["windows"][0]["hits"] = [100, 118]; json.dump(p, open(f"{d}/plan.json", "w"))
+        json.dump(dict(events=[dict(frame=31, event="hit", player="Blue")]), open(f"{d}/w00/shots.json", "w"))      # frame 109: between the two
+        HF.merge(d); sw = json.load(open(f"{d}/shots.json"))["swings"]
+        self.assertEqual([s["hit"] for s in sw[:2]], [True, False])
+
+    def test_a_job_without_a_followed_player_has_no_swing_list(self):
+        d = self.job(); p = json.load(open(f"{d}/plan.json")); p.pop("scouted"); json.dump(p, open(f"{d}/plan.json", "w"))
+        HF.merge(d); self.assertNotIn("swings", json.load(open(f"{d}/shots.json")))
+
+
+if __name__ == "__main__":
+    unittest.main()

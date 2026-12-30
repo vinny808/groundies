@@ -228,7 +228,9 @@ def _window(job, k, g, strict=False):
     with _GPU:
         t1 = time.time()
         try:
-            g.run_core(wd, 1, focus=tuple(w["focus"]) if w.get("focus") else None)
+            prm = json.load(open(f"{d}/params.json")) if os.path.exists(f"{d}/params.json") else {}
+            more = dict(pick=dict(img=f"{d}/who.png", x=prm["who"][0], y=prm["who"][1])) if prm.get("who") and os.path.exists(f"{d}/who.png") else {}
+            g.run_core(wd, 1, focus=tuple(w["focus"]) if w.get("focus") else None, **more)     # pick: only this player's hits
             os.replace(f"{wd}/out/shot.npz", f"{wd}/shot.npz")
         except Exception as e:
             not_a_hit = isinstance(e, RuntimeError) and str(e).startswith("no player")
@@ -315,6 +317,7 @@ def _share_out(todo, local, remote, stopped, extra, report, patience=240.0, poll
 
 
 STUDY_LIMIT = 300          # seconds one hit's 3D study may take (about 25 s on two CPUs when measured) before it is given up
+STUDY_HITS_MAX = 8            # at most this many hits of one clip get a 3D study
 
 
 def _join_studies(d, parts):
@@ -372,7 +375,90 @@ def _prepare_clip(d, prm):
         os.remove(f"{d}/{prm['input']}")                       # the original upload is not kept
     except OSError:
         pass
+    if prm.get("who"):                                         # the still the user tapped their player on
+        # Read with OpenCV, like every frame the player is later compared against. ffmpeg's own still of an iPhone HDR
+        # video comes out in visibly different colours, and the player was then not recognised.
+        import cv2
+        want = _who_frame(prm["who"][2], T)
+        if want is None:                                       # a tap from a moment that is not in this stretch says nothing about who to follow
+            raise RuntimeError("The moment you chose your player at is outside the stretch being analysed. Choose the player again.")
+        cap = cv2.VideoCapture(f"{d}/clip.mp4"); fr = None
+        for _ in range(want + 1):
+            ok, x = cap.read()
+            if not ok:
+                break
+            fr = x
+        cap.release()
+        if fr is None or not cv2.imwrite(f"{d}/who.png", fr):  # without the still the job would quietly follow whoever hits the ball
+            raise RuntimeError("Could not read the frame you chose your player on. Try again.")
     return W, H, T
+
+
+def _who_frame(who_t, T):
+    """The frame of the trimmed clip (30 a second, T frames) the user tapped their player on, who_t seconds in.
+    A moment up to half a second past the end counts as the last frame (the page's clock and the trim differ by a
+    frame or two); anything later is not in this stretch at all: None."""
+    f = int(round(max(0.0, float(who_t)) * 30))
+    if f > T - 1 + 15:
+        return None
+    return int(min(f, max(0, T - 1)))
+
+
+def _take_in_others(p, d, tries=4, wait=3.0):
+    """After the scouting round: bring the other GPUs' results into this container's copy of the Volume (each saved
+    its own; this container cannot see them until it reloads). Saves first, so nothing here is lost, and holds the
+    GPU lock, so no clip of any job is half-written while the folder is swapped. A reload can be refused (a file
+    open somewhere): tried a few times. Returns the pieces that still have no result here, for the caller to do
+    itself, rather than plan from part of the video and call it all."""
+    import time
+    def missing():
+        return [k for k, w in enumerate(p["windows"]) if not (os.path.exists(f"{d}/{w['dir']}/shot.npz") or os.path.exists(f"{d}/{w['dir']}/skip.txt"))]
+    for i in range(tries):
+        try:
+            with _GPU, _LOCK:
+                data.commit()
+                data.reload()
+        except Exception as e:
+            try:
+                open(f"{d}/error.txt", "a").write(f"taking in the other GPUs' scouting, try {i + 1}: {type(e).__name__}: {e}\n")
+            except Exception:
+                pass
+        if not missing():
+            break
+        if i + 1 < tries:
+            time.sleep(wait)
+    return missing()
+
+
+def _hits_progress(p, before, count, n, gpus):
+    """(step text, percent) while clips are on the GPUs. Following the tapped player takes 25-45% of the bar and
+    their swings' clips 45-75%, so the bar never runs backwards between the two rounds."""
+    on = f" on {gpus} GPUs" if gpus > 1 else ""
+    done = before + count
+    if p.get("scout"):
+        return f"Following your player: {done} of {n} pieces of the video" + on, 25 + int(20 * done / max(1, n))
+    if p.get("scouted"):
+        return f"Analysed {done} of {n} clips of your player's swings" + on, 45 + int(30 * done / max(1, n))
+    return f"Analysed {done} of {n} possible hits" + on, 25 + int(50 * done / max(1, n))
+
+
+def _result_counts(d, p):
+    """The numbers the result page states, counted from the job's merged shots.json and its plan p.
+    hits: hits in the table (not clips: one clip can hold several). candidates: moments looked at (swings of a
+    followed player, else the ball tracker's likely hits). For a followed player also: swings found, how many had
+    the ball seen at the paddle, and in how many pieces of the video the player was followed."""
+    import json
+    try:
+        j = json.load(open(f"{d}/shots.json"))
+    except Exception:
+        j = {}
+    out = dict(hits=sum(1 for e in j.get("events", []) if e.get("event") == "hit"),
+               candidates=sum(len(w.get("hits") or [0]) for w in p.get("windows", [])))
+    if "swings" in j:
+        f = j.get("followed") or {}
+        out.update(candidates=len(j["swings"]), swings=len(j["swings"]), swing_hits=sum(1 for x in j["swings"] if x.get("hit")),
+                   followed_pieces=f.get("with_player"), pieces=f.get("pieces"), not_followed=f.get("missed") or {})
+    return out
 
 
 @app.function(image=web_image, volumes={"/data": data}, secrets=[access, stage], timeout=1800, cpu=8, memory=16384,
@@ -408,6 +494,7 @@ def web():
 
     @api.post("/api/upload")
     async def upload(request: Request, start: float = 0.0, seconds: float = 8.0, slowmo: int = 0, mode: str = "hits",
+                     who_x: float = -1.0, who_y: float = -1.0, who_t: float = 0.0,
                      name: str = "clip.mp4", x_access_code: str = Header(None)):
         if not _check(x_access_code):
             raise HTTPException(401, "Wrong access code")
@@ -433,7 +520,8 @@ def web():
                 f.write(chunk)
         if n < 1000:
             raise HTTPException(400, "Empty upload")
-        json.dump(dict(start=start, seconds=seconds, slowmo=int(bool(slowmo)), mode=mode, input=f"input{ext}", name=name[:120]),
+        who = [who_x, who_y, max(0.0, who_t)] if 0 <= who_x <= 1 and 0 <= who_y <= 1 else None      # the player the user tapped: share of width, of height, seconds into the chosen stretch
+        json.dump(dict(start=start, seconds=seconds, slowmo=int(bool(slowmo)), mode=mode, input=f"input{ext}", name=name[:120], who=who),
                   open(f"{d}/params.json", "w"))
         _write_status(job, state="uploaded", step="Uploaded", mode=mode, pct=3, created=time.time(), mb=round(n / 1e6, 1),
                       name=name[:80], seconds=seconds)
@@ -464,14 +552,15 @@ def web():
             sys.path.insert(0, CODE_DIR)
             import importlib, hits_first
             importlib.reload(hits_first)
-            p = hits_first.plan(f"{d}/clip.mp4", d, 1, progress=lambda m: _write_status(job, step=m, pct=12))
+            p = hits_first.plan(f"{d}/clip.mp4", d, 1, progress=lambda m: _write_status(job, step=m, pct=12),
+                                scout=bool(prm.get("who")) and os.path.exists(f"{d}/who.png"))
             n = len(p["windows"])
             if n == 0:
                 json.dump(dict(events=[dict(frame=int(b), t=round(b / 30, 2), event="bounce") for b in p["bounces"]]), open(f"{d}/shots.json", "w"))
                 _write_status(job, state="done", step="Done", pct=100, finished=time.time(),
                               summary=dict(mode="hits", hits=0, candidates=0, frames=T, gpu_seconds=0, no_video=True))
             else:
-                _write_status(job, state="planned", step=f"Found {n} likely hits", pct=25, candidates=n, frames=T)
+                _write_status(job, state="planned", step="Ready to follow your player" if p.get("scout") else f"Found {n} likely hits", pct=25, candidates=n, frames=T)
             return _read_status(job).get("state")
         _background(job, work, (f"{me}/api/check",), 3600, {"planned": f"{gpu}/run/{job}"})
         return {"state": "planning"}
@@ -524,11 +613,15 @@ def web():
                         # An extra: whatever goes wrong here (too slow, no hit in the scene, a crash) must not cost the
                         # breakdown, so it is caught and noted, and this hit is simply left out of the study.
                         try:
-                            r = subprocess.run([sys.executable, f"{CODE_DIR}/study.py", f"{wd}/study_part.mp4", scratch], capture_output=True, text=True, env=env, cwd="/tmp", timeout=STUDY_LIMIT)
-                            if r.returncode == 0 and os.path.exists(f"{wd}/study_part.mp4"):
-                                os.replace(f"{wd}/study_part.mp4", f"{wd}/study.mp4")
-                            else:
-                                open(f"{wd}/study_error.txt", "w").write(((r.stderr or "") + (r.stdout or ""))[-2000:])
+                            for hk in range(STUDY_HITS_MAX):     # a clip can hold several hits (a rally at one player): a study of each
+                                r = subprocess.run([sys.executable, f"{CODE_DIR}/study.py", f"{wd}/study_part.mp4", scratch], capture_output=True, text=True,
+                                                   env=dict(env, STUDY_HIT=str(hk)), cwd="/tmp", timeout=STUDY_LIMIT)
+                                if r.returncode == 0 and os.path.exists(f"{wd}/study_part.mp4"):
+                                    os.replace(f"{wd}/study_part.mp4", f"{wd}/study.mp4" if hk == 0 else f"{wd}/study_{hk}.mp4")
+                                else:
+                                    if hk == 0 or "no such hit" not in ((r.stderr or "") + (r.stdout or "")):
+                                        open(f"{wd}/study_error.txt", "w").write(((r.stderr or "") + (r.stdout or ""))[-2000:])
+                                    break
                         except Exception as e:
                             try:
                                 open(f"{wd}/study_error.txt", "w").write(f"{type(e).__name__}: {e}"[-2000:])
@@ -547,11 +640,12 @@ def web():
             has_video = os.path.exists(f"{d}/reel.mp4")
             if has_video:
                 os.replace(f"{d}/reel.mp4", f"{d}/breakdown.mp4")
-            has_study = _join_studies(d, [f"{d}/{w['dir']}/study.mp4" for w in hit_wins])
+            has_study = _join_studies(d, [f"{d}/{w['dir']}/{n}" for w in hit_wins for n in ["study.mp4"] + [f"study_{k}.mp4" for k in range(1, STUDY_HITS_MAX)]])
             st = _read_status(job)
             _write_status(job, state="done", step="Done", pct=100, finished=time.time(),
-                          summary=dict(mode="hits", hits=len(hit_wins), candidates=len(p["windows"]), frames=p["video_frames"],
-                                       gpu_frames=p["gpu_frames"], gpu_seconds=st.get("gpu_seconds"), no_video=not has_video, study=has_study))
+                          summary=dict(mode="hits", frames=p["video_frames"],
+                                       gpu_frames=p["gpu_frames"] + p.get("scout_frames", 0), gpu_seconds=st.get("gpu_seconds"), no_video=not has_video, study=has_study,
+                                       **_result_counts(d, p)))
             return "done"
         _background(job, work, (f"{_urls()[0]}/api/check",), 7200)
         return {"state": "finishing"}
@@ -649,7 +743,7 @@ def analyze():
         import gpu_core
         return gpu_core
 
-    def run_hits(job, d):
+    def run_hits(job, d, again=0):
         """Whole-video mode, stage 2: 3D body and paddle for the hitter in each clip. Resumable. The hits are shared
         with the worker function's GPUs (see _share_out); if none of them answers, this GPU does them all."""
         p = json.load(open(f"{d}/plan.json"))
@@ -663,12 +757,12 @@ def analyze():
         extra = EXTRA_GPUS if far and far != me else 0         # an address we cannot turn into the worker's: go alone
 
         def report(count, seconds, gpus):
-            _write_status(job, step=f"Analysed {before + count} of {n} possible hits" + (f" on {gpus} GPUs" if gpus > 1 else ""),
-                          pct=25 + int(50 * (before + count) / n), gpu_seconds=round(gpu_before + seconds))
+            step, pct = _hits_progress(p, before, count, n, gpus)
+            _write_status(job, step=step, pct=pct, gpu_seconds=round(gpu_before + seconds))
 
         # The call below can outlast its timeout: Modal answers a request still running at 150 seconds with a redirect
         # that urllib follows, up to about 750 seconds in all. _share_out's patience is what bounds the wait.
-        done, gone = _share_out(todo, lambda k: _window(job, k, core()), lambda k: _call(f"{far}/win/{job}/{k}", timeout=300),
+        done, gone = _share_out(todo, lambda k: _window(job, k, core()), lambda k: _call(f"{far}/win/{job}/{k}?dir={p['windows'][k]['dir']}", timeout=300),
                                 lambda: job in _STOP, extra, report)
         if gone:                                               # an extra GPU, with a fresh view of the Volume, found the job deleted.
             _GONE.add(job)                                     # Stop writing to it, but do not delete on its word alone: if it was
@@ -678,6 +772,24 @@ def analyze():
             shutil.rmtree(d, ignore_errors=True)
             data.commit()
             return None
+        if p.get("scout"):
+            # The tapped player has been followed through the whole stretch. Find their swings, cut a clip round each,
+            # and go round again for the full analysis of those clips.
+            if CODE_DIR not in sys.path:                       # not yet there when every piece was already done (a resumed job)
+                sys.path.insert(0, CODE_DIR)
+            import hits_first
+            prm = json.load(open(f"{d}/params.json"))
+            _write_status(job, step="Finding your player's swings", pct=45)
+            left = _take_in_others(p, d)                       # the other GPUs' results are in their saves, not in this container's copy
+            if left and again < 2:                             # some pieces have no result here: do them on this GPU, then come back
+                return run_hits(job, d, again + 1)
+            p2 = hits_first.swing_plan(d, f"{d}/clip.mp4", None if prm.get("slowmo") else 30.0)
+            ns, seen = len(p2.get("swings", [])), p2.get("scout_followed", 0)
+            _write_status(job, candidates=ns, pct=45, scout_pieces=len(p["windows"]), scout_pieces_with_player=seen,
+                          step=(f"Found {ns} swing{'' if ns == 1 else 's'} by your player" if seen else "Could not find your player in the video"))
+            with _LOCK:
+                data.commit()                                  # the new clips, for the other GPUs to see
+            return run_hits(job, d)
         _write_status(job, state="gpu_done", step="Reading each shot", pct=75)
         return "gpu_done"
 
@@ -736,7 +848,8 @@ def analyze():
         limit = 2700
         if hits:                                               # about 1 GPU-second a frame has been measured; three times that is a hang
             try:
-                limit = 900 + 3 * json.load(open(f"{d}/plan.json"))["gpu_frames"]
+                pl = json.load(open(f"{d}/plan.json"))           # a scouting plan counts only the scouting (every other frame); the
+                limit = 900 + 3 * pl["gpu_frames"] * (3 if pl.get("scout") else 1)     # swings' clips after it can add up to the whole video again
             except Exception:
                 pass
         _background(job, (lambda: run_hits(job, d)) if hits else (lambda: run_clip(job, d, prm)), (f"{me}/alive", "GET"), limit,
@@ -760,7 +873,7 @@ def worker():
 
     @api.post("/win/{job}/{k}")
     @api.get("/win/{job}/{k}")          # not expected to be reached: when a request runs past 150 seconds Modal redirects the caller
-    def win(job: str, k: int, x_access_code: str = Header(None)):   # to a result address that it serves itself, without calling this again
+    def win(job: str, k: int, dir: str = "", x_access_code: str = Header(None)):   # to a result address that it serves itself, without calling this again
         if not _check(x_access_code):
             raise HTTPException(401, "Wrong access code")
         if not _job_ok(job):
@@ -777,6 +890,8 @@ def worker():
             sys.path.insert(0, CODE_DIR)
         import gpu_core, json, traceback
         w = json.load(open(f"{d}/plan.json"))["windows"]
+        if dir and not (0 <= k < len(w) and w[k]["dir"] == dir):
+            return {"state": "late"}                           # asked for a scouting piece, but the plan has since become the swings' clips
         if not 0 <= k < len(w):
             raise HTTPException(404, "No such hit")
         wd = f"{d}/{w[k]['dir']}"
