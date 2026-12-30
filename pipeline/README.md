@@ -360,3 +360,17 @@ only if it starts after the change.
   to show, and the video and table call it a swing, not a hit, with no ball speed or shot type.
 - Not known: how well the clothes grouping holds with four players, or with two dressed alike (they would merge
   into one player or split by piece).
+
+## Your own angle: the 3D viewer on the page (from 0.12.0)
+
+Next to Breakdown and 3D study the page has "3D: your own angle": one swing at a time, drawn in the browser so the
+user turns it themselves (drag to turn, pinch or wheel to zoom, two fingers to slide; Front / Side / Back / Top /
+Hand buttons; play, pause and a slider through the swing; previous and next swing).
+
+- `study.export` writes each swing's scene as `wNN/scene_K.bin` (about 4 MB: the body in every frame as 16-bit
+  points, colours, triangles, the paddle where it was fitted, the path ribbon). The finishing stage lists them in
+  `scenes.json`; `/api/scene/{job}/{n}` serves one. The page loads one swing at a time and keeps at most three.
+- Drawn with three.js (loaded from cdnjs). The server's z runs away from the camera and three.js's towards the
+  viewer, so z is negated on loading; left and right stay as in the video.
+- Same honesty rules as the study video: the ribbon says whether it is the paddle tip or the hand, and the paddle
+  is not drawn in frames where the fit failed.
