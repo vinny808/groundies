@@ -109,8 +109,10 @@ verify_live_page() {
   echo "Checking live page ${url}"
   for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do
     html="$(curl -fsSL --max-time 60 "$url" || true)"
-    if printf '%s' "$html" | grep -Fq "Groundies v${expected_version}" \
-      && printf '%s' "$html" | grep -Fq "updated ${expected_updated}"; then
+    # Here-strings, not pipes: with pipefail, grep -q leaving early on a match made printf fail with "Broken pipe"
+    # once the page grew past the pipe's buffer, and a good deploy was reported as failed.
+    if grep -Fq "Groundies v${expected_version}" <<<"$html" \
+      && grep -Fq "updated ${expected_updated}" <<<"$html"; then
       echo "Live page shows Groundies v${expected_version}, updated ${expected_updated}."
       return 0
     fi
@@ -118,6 +120,25 @@ verify_live_page() {
     sleep 10
   done
   die "live page at ${url} did not show version ${expected_version} (${expected_updated})"
+}
+
+# The page and most of the pipeline are read from the Volume, so they can look new while the app itself still runs an
+# older serve_app.py (it happened: 0.12.0 to 0.12.2 were "deployed" but the live app kept an older copy, without the new
+# routes). The server reports a fingerprint of the serve_app.py it is running; it must match the file just deployed.
+serve_code_is_live() {
+  local want url got attempt
+  want="$(sha256sum pipeline/serve_app.py | cut -c1-12)"
+  url="$(lookup_web_url)"
+  for attempt in 1 2 3 4 5 6; do
+    got="$(curl -fsSL --max-time 60 "${url}/api/version" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("serve",""))' 2>/dev/null || true)"
+    if [ "$got" = "$want" ]; then
+      echo "The app is running the deployed serve_app.py (${want})."
+      return 0
+    fi
+    echo "The app is running serve_app.py '${got}', expected '${want}' (attempt ${attempt})."
+    sleep 10
+  done
+  return 1
 }
 
 need_cmd modal
@@ -222,5 +243,16 @@ fi
 
 verify_volume_version "$EXPECTED_VERSION" "$EXPECTED_UPDATED"
 verify_live_page "$EXPECTED_VERSION" "$EXPECTED_UPDATED"
+
+if ! serve_code_is_live; then
+  echo "Rolling deploy left an older serve_app.py running. Stopping ${APP} and deploying afresh (a running job resumes when the page asks again)..."
+  modal app stop -y "$APP" || true
+  if [ -n "$STAGE" ]; then
+    GROUNDIES_STAGE="$STAGE" modal deploy pipeline/serve_app.py
+  else
+    env -u GROUNDIES_STAGE modal deploy pipeline/serve_app.py
+  fi
+  serve_code_is_live || die "${APP} is still not running the deployed serve_app.py"
+fi
 
 echo "Deploy finished: ${TARGET} is serving ${EXPECTED_VERSION} (${EXPECTED_UPDATED})."
