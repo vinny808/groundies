@@ -43,8 +43,14 @@ access = modal.Secret.from_name("groundies-access" + SUF)
 stage = modal.Secret.from_dict({"GROUNDIES_STAGE": STAGE})
 
 CLIP_MAX_SECONDS = 12.0       # one short stretch, every player, every frame
+# What each GPU machine reserves besides the GPU. Modal bills the larger of what is reserved and what is used, so a big
+# reservation is paid for whether or not it is needed: 32 GB and 4 cores added about 45% to the price of an A10 second.
+# These are reservations, not limits: a long clip can still use more. timing.json beside each result records the real peak.
+GPU_CPU = 2
+GPU_RAM_MB = 12288
 # GPU types asked for, in order of preference. GROUNDIES_GPU (set when deploying, e.g. "L4") pins one, to time it against another.
 GPU_TYPES = [g for g in os.environ.get("GROUNDIES_GPU", "").split(",") if g] or ["A10G", "L4", "L40S"]
+PER_GPU = 3                   # clips per GPU before another GPU is worth starting
 EXTRA_GPUS = 5                # whole-video mode: hits are analysed on this many more GPUs at once, on top of the first
 SIDE_BY_SIDE = 4              # finishing: this many shots are read, and this many hits drawn, at once
 WHOLE_MAX_SECONDS = 180.0     # whole video, hitter only around each hit
@@ -233,7 +239,11 @@ def _window(job, k, g, strict=False):
         try:
             prm = json.load(open(f"{d}/params.json")) if os.path.exists(f"{d}/params.json") else {}
             more = dict(pick=dict(img=f"{d}/who.png", x=prm["who"][0], y=prm["who"][1])) if prm.get("who") and os.path.exists(f"{d}/who.png") else {}
-            g.run_core(wd, many, focus=tuple(w["focus"]) if w.get("focus") else None, **(dict(more, anyone=True) if many > 1 else more))     # pick: only this player's hits
+            if pl_.get("scout"):
+                more = dict(more, scout=True)                  # scouting skips the paddle outlines
+            took = g.run_core(wd, many, focus=tuple(w["focus"]) if w.get("focus") else None, **(dict(more, anyone=True) if many > 1 else more))
+            if isinstance(took, dict):                         # where the time and memory went, kept beside the result
+                json.dump(took, open(f"{wd}/timing.json", "w"))     # pick: only this player's hits
             os.replace(f"{wd}/out/shot.npz", f"{wd}/shot.npz")
         except Exception as e:
             not_a_hit = isinstance(e, RuntimeError) and str(e).startswith("no player")
@@ -749,10 +759,10 @@ def web():
     return api
 
 
-@app.function(image=gpu_image, gpu=GPU_TYPES, cpu=4,
-              memory=32768,      # one long rally is one clip: 30 seconds of it is estimated to need about 25 GB
+@app.function(image=gpu_image, gpu=GPU_TYPES, cpu=GPU_CPU,
+              memory=GPU_RAM_MB,
               volumes={"/models": models, "/data": data}, secrets=[access, stage], timeout=3000,
-              max_containers=1, scaledown_window=180, restrict_modal_access=True)
+              max_containers=1, scaledown_window=90, restrict_modal_access=True)
 @modal.concurrent(max_inputs=8)
 @modal.asgi_app()
 def analyze():
@@ -788,7 +798,9 @@ def analyze():
         gpu_before = _read_status(job).get("gpu_seconds", 0)
         me = _urls()[1]
         far = me.replace("-analyze.", "-worker.")
-        extra = EXTRA_GPUS if far and far != me else 0         # an address we cannot turn into the worker's: go alone
+        # One GPU for about every PER_GPU clips: each extra GPU spends about a minute loading the models before its
+        # first clip, which is wasted if it then does only one or two.
+        extra = min(EXTRA_GPUS, max(0, -(-len(todo) // PER_GPU) - 1)) if far and far != me else 0         # an address we cannot turn into the worker's: go alone
 
         def report(count, seconds, gpus):
             step, pct = _hits_progress(p, before, count, n, gpus)
@@ -893,7 +905,7 @@ def analyze():
     return api
 
 
-@app.function(image=gpu_image, gpu=GPU_TYPES, cpu=4, memory=32768,
+@app.function(image=gpu_image, gpu=GPU_TYPES, cpu=GPU_CPU, memory=GPU_RAM_MB,
               volumes={"/models": models, "/data": data}, secrets=[access, stage], timeout=1800,
               max_containers=EXTRA_GPUS, scaledown_window=60, restrict_modal_access=True)
 @modal.asgi_app()

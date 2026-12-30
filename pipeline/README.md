@@ -374,3 +374,22 @@ Hand buttons; play, pause and a slider through the swing; previous and next swin
   viewer, so z is negated on loading; left and right stay as in the video.
 - Same honesty rules as the study video: the ribbon says whether it is the paddle tip or the hand, and the paddle
   is not drawn in frames where the fit failed.
+
+## Joint angles at contact (from 0.13.0)
+
+`joints.py` (checks in `test_joints.py`), added to every hit by `mechanics.measure_hit`: each knee's bend, the deepest
+knee bend in the half second before contact, side bend (left or right of upright, measured across the hips), elbow
+bend, wrist extension or flexion, wrist deviation, and forearm pronation or supination. The table shows knees, side
+bend, wrist and forearm. Wrist and forearm numbers depend on the hand's pose and are marked rough ("about") when the
+hand is under 45 pixels long in the picture; forearm rotation is withheld when the arm is nearly straight. None of
+these has been checked against a measured angle.
+
+## Spending less GPU (from 0.14.0)
+
+- **Scouting skips the paddle outlines.** Following a player to find their swings only needs the body's joints.
+- **Smaller reservations.** GPU machines reserve 2 cores and 12 GB instead of 4 and 32 (Modal bills the larger of
+  reserved and used). `timing.json` beside each result records the real peak memory, GPU memory, GPU type and the
+  seconds each stage took, so the reservation can be set by measurement.
+- **Fewer GPUs for small jobs.** One GPU per three clips (`PER_GPU`), up to six, so a GPU is not started, loaded for
+  a minute and then given one clip. Slower on the clock, cheaper.
+- The first GPU now stays up 90 seconds after its last request instead of 180.
