@@ -1,5 +1,6 @@
 """Checks for finding the tapped player's swings from their wrist speed (hits_first.find_swings, swing_plan, _cut)."""
-import json, os, tempfile, unittest
+import json, os, shutil, subprocess, tempfile, unittest
+from unittest import mock
 import numpy as np
 import hits_first as HF
 
@@ -233,6 +234,60 @@ class SwingsShown(unittest.TestCase):
         rows = [dict(event="hit", frame=124, clip="w00"), dict(event="hit", frame=200, clip="w00", ball_seen=False)]
         r = HF.swing_report(d, p, rows)
         self.assertEqual([(x["hit"], x.get("drawn"), x["player"]) for x in r], [(True, None, "Player 2"), (False, True, "Player 2")])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+class CutTogether(unittest.TestCase):
+    """_cut_many must give the clips _cut gives: the same frames of the video, in the same number."""
+    @classmethod
+    def setUpClass(cls):
+        cls.d = tempfile.mkdtemp(); cls.video = f"{cls.d}/video.mp4"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=4",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.video], check=True)
+        cls.cuts = [(5, 30, 1), (31, 60, 1), (40, 99, 2), (70, 70, 1), (100, 119, 1), (0, 119, 3)]       # more than CUT_TOGETHER, one every other frame
+
+    def frames(self, path):
+        import cv2
+        cap = cv2.VideoCapture(path); out = []
+        while True:
+            ok, fr = cap.read()
+            if not ok:
+                break
+            out.append(fr.astype(np.int16))
+        return out
+
+    def test_same_frames_as_cutting_one_by_one(self):
+        self.assertGreater(len(self.cuts), HF.CUT_TOGETHER)
+        for k, (f0, f1, st) in enumerate(self.cuts):
+            HF._cut(self.video, f0, f1, f"{self.d}/one{k}.mp4", st)
+        HF._cut_many(self.video, [(f0, f1, f"{self.d}/many{k}.mp4", st) for k, (f0, f1, st) in enumerate(self.cuts)])
+        whole = self.frames(self.video)
+        for k, (f0, f1, st) in enumerate(self.cuts):
+            a, b = self.frames(f"{self.d}/one{k}.mp4"), self.frames(f"{self.d}/many{k}.mp4")
+            self.assertEqual(len(b), len(range(f0, f1 + 1, st))); self.assertEqual(len(a), len(b))
+            for i, (x, y) in enumerate(zip(a, b)):
+                self.assertLess(np.abs(x - y).mean(), 0.5)                                  # the same picture, to the encoder's noise
+                self.assertLess(np.abs(y - whole[f0 + i * st]).mean(), 4.0)                 # and it is the frame that was asked for,
+                if f0 + i * st + 2 < len(whole):
+                    self.assertGreater(np.abs(y - whole[f0 + i * st + 2]).mean(), np.abs(y - whole[f0 + i * st]).mean())      # not a neighbour
+        self.assertFalse([x for x in os.listdir(self.d) if x.endswith(".part.mp4")])
+
+    def test_a_shared_reading_that_fails_falls_back_to_one_by_one(self):
+        made = []
+        real = subprocess.run
+
+        def run(cmd, **kw):
+            if "-filter_complex" in cmd:
+                raise subprocess.CalledProcessError(1, cmd)
+            return real(cmd, **kw)
+        with mock.patch.object(HF.subprocess, "run", run):
+            HF._cut_many(self.video, [(0, 9, f"{self.d}/fb0.mp4", 1), (10, 19, f"{self.d}/fb1.mp4", 1)])
+        self.assertEqual([len(self.frames(f"{self.d}/fb{k}.mp4")) for k in (0, 1)], [10, 10])
+
+    def test_a_single_clip_is_cut_the_old_way(self):
+        with mock.patch.object(HF, "_cut") as cut:
+            HF._cut_many(self.video, [(3, 8, "out.mp4", 2)])
+        cut.assert_called_once_with(self.video, 3, 8, "out.mp4", 2)
 
 
 if __name__ == "__main__":

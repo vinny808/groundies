@@ -374,3 +374,79 @@ Hand buttons; play, pause and a slider through the swing; previous and next swin
   viewer, so z is negated on loading; left and right stay as in the video.
 - Same honesty rules as the study video: the ribbon says whether it is the paddle tip or the hand, and the paddle
   is not drawn in frames where the fit failed.
+
+## Joint angles at contact (from 0.13.0; reviewed and cut back in 0.14.1)
+
+`joints.py` (checks in `test_joints.py`), added to every hit by `mechanics.measure_hit`: each knee's bend, the deepest
+knee bend in the 15 frames before contact, side bend, elbow bend, wrist extension or flexion, wrist deviation, and
+forearm pronation or supination. The table shows knees, side bend, wrist and forearm; every figure in degrees is shown
+as "about". None of these has been checked against a measured angle.
+
+A second reviewer recomputed four real hits (pro doubles, hands 29 to 35 pixels long) and looked at the frames. What
+that found, and what the app now does about it:
+
+- **Knees.** Left and right are the player's own on all four (checked against the picture, in one case by a sleeve worn
+  on one arm). The sizes agree with the picture as far as the eye can tell: a clearly bent leg reads 65 to 70, a nearly
+  straight one 15 to 30. Not checked to better than that.
+- **Side bend was wrong where it said anything.** It is a lean from the vertical, and "up" is a floor fitted to one
+  player's feet (the floor fit already listed under known weak points). On the four hits that "up" was tilted sideways
+  in the picture by 9, 13, 31 and 50 degrees; the one side bend that was not "upright" ("12 deg to the right") came
+  from the 50. Now the sideways tilt is taken out (the camera is assumed level, so a tilted phone gives side bend an
+  error of its own tilt) and side bend is withheld ("floor too unclear to tell") when the tilt was over 10 degrees:
+  three of the four. `up_sideways_tilt_deg` is in the hit's row. The lasting fix is to take "up" from the court lines.
+- **Forearm rotation carried no information at this size.** Over all 706 frames of the four clips, both arms, through
+  an overhead smash and a forehand, it stayed between -32 and +7 degrees; a real forearm turns through far more in a
+  swing. "Neutral on all four" was the body model's resting pose. It is now withheld ("hand too small to tell") when
+  the hand is under 45 pixels. **Nothing shows that it is any better above 45 pixels**: the owner's own clips (player
+  about 450 pixels tall, so a hand of about 49) fall just over the line and will show a figure that has never been
+  checked. Film a few seconds with the palm held plainly down, then plainly up, to find out.
+- **Wrist extension** did move the way a wrist does through the smash (bent back 45 degrees in the cocked position,
+  about 10 at contact, flexed 10 after), so it is kept, as "about". Not checkable by eye at this size.
+- **The wrong arm.** The paddle hand is a vote over the clip (`hand_share`, the share of frames that put the paddle
+  outline nearer the right wrist). On the smash it was 0.46, the left hand won, and the elbow, wrist and forearm shown
+  were those of the arm without the paddle. Between 0.3 and 0.7 (or with no vote at all) the three are now withheld
+  ("hitting hand not clear"). The vote itself is unchanged.
+- **A hidden hand.** On one hit the player's back was to the camera and the paddle hand in front of the body. Wrist and
+  forearm are now withheld when the wrist lies over the trunk in the picture and behind it in depth.
+- **Signs and sides.** The first tests built their skeletons with the same rules as the module. `test_joints.CameraSpace`
+  places bodies joint by joint in the camera's own space (y down), both hands, facing the camera and away; four
+  deliberate mistakes in `joints.py` (pronation sign, extension sign, side-bend side, knees swapped) each fail it.
+  `joints.hand_anatomy_ok` checks the module's left/right and palm/back against the hand itself (fingers curl to the
+  palm, the thumb grows from the thumb side); every real hand passed. To run it on real data:
+  `GROUNDIES_REAL_NPZ=/path/shot.npz python3 -m unittest test_joints.RealData` (no real data is kept here).
+
+Not done: `knee_deepest_deg` looks back 15 frames whatever the frame rate, so it is half a second only on real-speed
+video; forehand or backhand (`wing`) was "backhand" on a hit that the frames show as a forehand, which is the older
+side rule and not part of this.
+
+## Spending less GPU (from 0.14.0; reviewed in 0.14.1)
+
+- **Scouting skips the paddle outlines.** Following a player to find their swings only needs the body's joints.
+  Swing-finding reads only the joints and boxes from a scouting result (`hits_first.wrist_speeds`, `scout_tracks`).
+- **Smaller reservations.** GPU machines reserve 2 cores and 16 GB instead of 4 and 32. Modal bills the larger of
+  reserved and used, and lets a machine use more than it reserved when the host has it to spare; it does not promise
+  that, and says nothing of what happens when the host has none (a limit, which would be an outright kill, is not set).
+  0.14.0 reserved 12 GB against an unmeasured peak that arithmetic puts at 9 to 11 GB for a swing's clip and 12 to 17
+  GB for a full 12-second clip; 16 GB costs 3% more a second and leaves less to luck. `timing.json` beside each result
+  (clip mode too, from 0.14.1) records the real peak memory, GPU memory, GPU type and the seconds each stage took: set
+  `GPU_RAM_MB` from those. Writing it can no longer cost a clip (it was written before the result was moved into
+  place, inside the same error handling).
+- **GPUs by the work, not by the clip.** An extra GPU does no less work; it shortens the wait and costs its start and
+  its idle end. `_extra_gpus` adds one for every 300 frames of work (`FRAMES_PER_GPU`), up to five extra. 0.14.0
+  counted clips (one GPU per three), which gave a GPU to three 60-frame scouting pieces: nearly as long starting and
+  idling as working.
+- **The swings' clips are cut in one reading of the video** (`hits_first._cut_many`, four clips to a reading). Each
+  clip used to read the video from its start: 75 seconds for eight clips of a 33-second video on two cores, 35 now,
+  while every GPU of the job waited, and long enough for the extra GPUs to shut down and load again. Same frames;
+  the pictures differ by encoder noise only (as two runs of the old cutter also do).
+- The first GPU now stays up 90 seconds after its last request instead of 180.
+- **Not GPU, but paid by the second all the same:** the web machine reserved 8 cores and 16 GB and stayed 15 minutes
+  after the last request; it is up for as long as the page is open. Now 4 cores reserved and 5 minutes.
+
+Not measured on Modal: any of the above. Guesses that a `timing.json` or a bill would settle: how much of a scouting
+piece the paddle outlines were; whether two reserved cores slow the GPU steps (compare `body_secs_per_player_frame`
+with the 0.3 to 0.6 seen before); the real memory peak. Looked at and left alone: scouting every third frame instead of
+every other (a third off the scouting, but the swing rule was tuned at every other and soft shots are already
+missed); a lighter people-detector for scouting; leaving the body mesh out of a scouting result (under a second a
+piece); a clip out with an extra GPU for four minutes is also done on the first GPU, so a slow start plus a long clip
+can be paid for twice.

@@ -244,7 +244,16 @@ def _window(n, fps, seconds):
     return max(1, int(round(seconds * float(fps))))
 
 
-def measure_hit(K, frame, fps=30.0, hand="right", ball_v_after=None, k2=None, focal=None, picture_wh=None):
+def _joint_angles(Ks, f, up, hand, k2, hand_share=None):
+    """Each knee, side bend, elbow, wrist and forearm rotation at contact (joints.py). Never lets a hit go unmeasured."""
+    try:
+        import joints
+        return joints.at_contact(Ks, f, up, hand if hand in ("left", "right") else "right", k2, hand_share)
+    except Exception as e:
+        return dict(joint_angles_error=str(e)[:120])
+
+
+def measure_hit(K, frame, fps=30.0, hand="right", ball_v_after=None, k2=None, focal=None, picture_wh=None, hand_share=None):
     """Measure one hit.
 
     K: T x 70 x 3 joints in camera space (metres), already including camera translation.
@@ -423,6 +432,7 @@ def measure_hit(K, frame, fps=30.0, hand="right", ball_v_after=None, k2=None, fo
         head_label=head_label,
         head_confidence=_conf(head_low),
         knee_flexion_deg=round(float(knee_flex), 1),
+        **_joint_angles(Ks, f, up, hand, k2, hand_share),
         left_knee_flexion_deg=round(float(l_flex), 1),
         right_knee_flexion_deg=round(float(r_flex), 1),
         knee_label=knee_label,
@@ -517,6 +527,7 @@ def attach_to_events(folder, events, fps=30.0, speeds_are_real=False, ball_event
                 ball_v_after=src.get("v_after"),
                 k2=None if K2 is None else K2[p],
                 focal=focal, picture_wh=wh,
+                hand_share=row.get("hand_share"),      # how sure the choice of hand was: a coin toss withholds the arm's angles
             )
             rec["mechanics_fps"] = round(float(fps or 30.0), 2)
             rec["mechanics_speeds_are_real"] = bool(speeds_are_real)

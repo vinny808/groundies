@@ -5,7 +5,7 @@ Finds the players, fits a 3D body to each in every frame, outlines each paddle, 
 _M = {}   # models stay loaded between calls in the same container
 
 
-def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pick=None, anyone=False):
+def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pick=None, anyone=False, scout=False):
     """focus=(frame, x, y): keep the players nearest that picture point at that frame (the hitter first).
     pick=dict(img, x, y): the user tapped a player at (x, y), as shares of the width and height, on the still at img.
     With focus, the hit is kept only if that player (recognised by their clothes: who.py) is the one at the ball."""
@@ -207,51 +207,55 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
     K2 = np.stack([np.stack(acc["pred_keypoints_2d"][p]) for p in range(P)])
     torch.cuda.empty_cache()
 
-    progress('Outlining paddles')
-    # 5. Paddle outlines: confident racket detections next to exactly one player's wrist become seeds,
-    #    and SAM 2 carries each outline through the whole clip. Wrist keypoints: 41 right, 62 left.
-    seeds = [dict() for _ in range(P)]
-    for i, rs in enumerate(rackets):
-        for b, s, m in rs:
-            ys, xs = np.where(m)
-            if len(xs) < 100 * sc_px or s < 0.75:
-                continue
-            d = [min(np.hypot(xs - K2[p, i, w, 0], ys - K2[p, i, w, 1]).min() for w in (41, 62)) for p in range(P)]
-            p = int(np.argmin(d)); d2 = sorted(d)
-            if d[p] < 30 * sc_px and (len(d2) < 2 or d2[1] > 1.5 * d2[0] + 5) and (i not in seeds[p] or s > seeds[p][i][0]):
-                seeds[p][i] = (s, m)
-    out["paddle_seed_frames"] = [len(s) for s in seeds]
-    os.makedirs("/tmp/v", exist_ok=True)
-    for fn_ in os.listdir("/tmp/v"):
-        os.remove(f"/tmp/v/{fn_}")
-    for i, fr in enumerate(frames):
-        cv2.imwrite(f"/tmp/v/{i:05d}.jpg", fr, [cv2.IMWRITE_JPEG_QUALITY, 96])
-    from sam2.build_sam import build_sam2_video_predictor
-    if "sam2" not in _M:
-        _M["sam2"] = build_sam2_video_predictor("configs/sam2.1/sam2.1_hiera_l.yaml", "/opt/sam2w/sam2.1_hiera_large.pt", device="cuda")
-    pred = _M["sam2"]
-    masks = np.zeros((P, T, H // 2, W // 2), np.bool_)
-    t0 = time.time()
-    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
-        st = pred.init_state(video_path="/tmp/v", offload_video_to_cpu=True)
-        first = None
-        for p in range(P):
-            for k in sorted(seeds[p])[:: max(1, len(seeds[p]) // 10)]:
-                pred.add_new_mask(st, frame_idx=int(k), obj_id=p + 1, mask=torch.from_numpy(seeds[p][k][1]))
-                first = k if first is None else min(first, k)
-        if first is not None:
-            done = np.zeros((P, T), bool)
-            for rev in (False, True):
-                for fi, ids, logits in pred.propagate_in_video(st, start_frame_idx=int(first), reverse=rev):
-                    for j, oid in enumerate(ids):
-                        p = int(oid) - 1
-                        if done[p, fi]:
-                            continue
-                        m = (logits[j, 0] > 0).float().cpu().numpy().astype(np.uint8)
-                        masks[p, fi] = cv2.resize(m, (W // 2, H // 2), interpolation=cv2.INTER_AREA) > 0
-                        done[p, fi] = True
-    out["paddle_track_secs"] = round(time.time() - t0, 1)
-    out["paddle_frames"] = [int((masks[p].reshape(T, -1).sum(1) > 20).sum()) for p in range(P)]
+    if scout:
+        # Scouting only needs where the body's joints are: the paddle outlines (SAM 2 through every frame) are skipped.
+        masks = np.zeros((P, T, H // 2, W // 2), np.bool_); out["paddle_track_secs"] = 0.0; out["scout"] = True
+    else:
+        progress('Outlining paddles')
+        # 5. Paddle outlines: confident racket detections next to exactly one player's wrist become seeds,
+        #    and SAM 2 carries each outline through the whole clip. Wrist keypoints: 41 right, 62 left.
+        seeds = [dict() for _ in range(P)]
+        for i, rs in enumerate(rackets):
+            for b, s, m in rs:
+                ys, xs = np.where(m)
+                if len(xs) < 100 * sc_px or s < 0.75:
+                    continue
+                d = [min(np.hypot(xs - K2[p, i, w, 0], ys - K2[p, i, w, 1]).min() for w in (41, 62)) for p in range(P)]
+                p = int(np.argmin(d)); d2 = sorted(d)
+                if d[p] < 30 * sc_px and (len(d2) < 2 or d2[1] > 1.5 * d2[0] + 5) and (i not in seeds[p] or s > seeds[p][i][0]):
+                    seeds[p][i] = (s, m)
+        out["paddle_seed_frames"] = [len(s) for s in seeds]
+        os.makedirs("/tmp/v", exist_ok=True)
+        for fn_ in os.listdir("/tmp/v"):
+            os.remove(f"/tmp/v/{fn_}")
+        for i, fr in enumerate(frames):
+            cv2.imwrite(f"/tmp/v/{i:05d}.jpg", fr, [cv2.IMWRITE_JPEG_QUALITY, 96])
+        from sam2.build_sam import build_sam2_video_predictor
+        if "sam2" not in _M:
+            _M["sam2"] = build_sam2_video_predictor("configs/sam2.1/sam2.1_hiera_l.yaml", "/opt/sam2w/sam2.1_hiera_large.pt", device="cuda")
+        pred = _M["sam2"]
+        masks = np.zeros((P, T, H // 2, W // 2), np.bool_)
+        t0 = time.time()
+        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+            st = pred.init_state(video_path="/tmp/v", offload_video_to_cpu=True)
+            first = None
+            for p in range(P):
+                for k in sorted(seeds[p])[:: max(1, len(seeds[p]) // 10)]:
+                    pred.add_new_mask(st, frame_idx=int(k), obj_id=p + 1, mask=torch.from_numpy(seeds[p][k][1]))
+                    first = k if first is None else min(first, k)
+            if first is not None:
+                done = np.zeros((P, T), bool)
+                for rev in (False, True):
+                    for fi, ids, logits in pred.propagate_in_video(st, start_frame_idx=int(first), reverse=rev):
+                        for j, oid in enumerate(ids):
+                            p = int(oid) - 1
+                            if done[p, fi]:
+                                continue
+                            m = (logits[j, 0] > 0).float().cpu().numpy().astype(np.uint8)
+                            masks[p, fi] = cv2.resize(m, (W // 2, H // 2), interpolation=cv2.INTER_AREA) > 0
+                            done[p, fi] = True
+        out["paddle_track_secs"] = round(time.time() - t0, 1)
+        out["paddle_frames"] = [int((masks[p].reshape(T, -1).sum(1) > 20).sum()) for p in range(P)]
 
     progress('Saving')
     # 6. Save. Paddle outlines are at half resolution, bit-packed.
@@ -263,4 +267,10 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
            for k in keys})
     out["npz_mb"] = round(os.path.getsize(f"{clip_dir}/out/shot.npz") / 1e6, 1)
     out["total_secs"] = round(time.time() - t_all, 1)
+    try:                                                 # what the work really used, to size the machines by measurement
+        import resource
+        out["peak_ram_gb"] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6, 1)
+        out["gpu"] = torch.cuda.get_device_name(0); out["peak_gpu_ram_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 1)
+    except Exception:
+        pass
     return out

@@ -43,8 +43,24 @@ access = modal.Secret.from_name("groundies-access" + SUF)
 stage = modal.Secret.from_dict({"GROUNDIES_STAGE": STAGE})
 
 CLIP_MAX_SECONDS = 12.0       # one short stretch, every player, every frame
+# What each GPU machine reserves besides the GPU. Modal bills the larger of what is reserved and what is used, so a big
+# reservation is paid for whether or not it is needed: 32 GB and 4 cores added about 45% to the price of an A10 second.
+# These are reservations, not limits (modal.com/docs/guide/resources: "Containers can exceed this minimum if the worker
+# has available CPU or memory"; no memory limit is set here, and none should be: a limit is what Modal kills at). What
+# Modal does not promise is memory above the reservation: if the machine has none to spare the job can be killed, and a
+# killed job is restarted by the page and can die again at the same clip, paying for a start each time. So the
+# reservation should cover the real peak. That peak has not been measured. By arithmetic, at 2400 pixels wide: the
+# frames are 9.7 MB each, SAM 2's own copy 12.6 MB each, racket outlines 3.2 MB each, plus a guessed 4 GB for the
+# loaded models: 9 to 11 GB for a swing's clip of 200 frames, 12 to 17 GB for a full 12-second clip in clip mode.
+# 16 GB costs 3% more a second than 12. timing.json beside each result records the real peak (peak_ram_gb): set
+# this from those once they are in.
+GPU_CPU = 2
+GPU_RAM_MB = 16384
+WEB_CPU = 4                   # the web machine's reserved cores (was 8): SIDE_BY_SIDE things run at once when finishing
+WEB_STAYS_S = 300             # seconds the web machine stays up after its last request (was 900)
 # GPU types asked for, in order of preference. GROUNDIES_GPU (set when deploying, e.g. "L4") pins one, to time it against another.
 GPU_TYPES = [g for g in os.environ.get("GROUNDIES_GPU", "").split(",") if g] or ["A10G", "L4", "L40S"]
+FRAMES_PER_GPU = 300          # frames of work (about a GPU-second each) before another GPU is worth starting: see _extra_gpus
 EXTRA_GPUS = 5                # whole-video mode: hits are analysed on this many more GPUs at once, on top of the first
 SIDE_BY_SIDE = 4              # finishing: this many shots are read, and this many hits drawn, at once
 WHOLE_MAX_SECONDS = 180.0     # whole video, hitter only around each hit
@@ -233,8 +249,15 @@ def _window(job, k, g, strict=False):
         try:
             prm = json.load(open(f"{d}/params.json")) if os.path.exists(f"{d}/params.json") else {}
             more = dict(pick=dict(img=f"{d}/who.png", x=prm["who"][0], y=prm["who"][1])) if prm.get("who") and os.path.exists(f"{d}/who.png") else {}
-            g.run_core(wd, many, focus=tuple(w["focus"]) if w.get("focus") else None, **(dict(more, anyone=True) if many > 1 else more))     # pick: only this player's hits
+            if pl_.get("scout"):
+                more = dict(more, scout=True)                  # scouting skips the paddle outlines
+            took = g.run_core(wd, many, focus=tuple(w["focus"]) if w.get("focus") else None, **(dict(more, anyone=True) if many > 1 else more))
             os.replace(f"{wd}/out/shot.npz", f"{wd}/shot.npz")
+            try:                                               # where the time and memory went, kept beside the result.
+                if isinstance(took, dict):                     # Written after the result is in place and never allowed to
+                    json.dump(took, open(f"{wd}/timing.json", "w"), default=str)     # fail it: a note must not cost a clip
+            except Exception:
+                pass
         except Exception as e:
             not_a_hit = isinstance(e, RuntimeError) and str(e).startswith("no player")
             if strict and not not_a_hit:
@@ -246,6 +269,17 @@ def _window(job, k, g, strict=False):
                     pass
             open(f"{wd}/skip.txt", "w").write(str(e)[:300])
         return time.time() - t1
+
+
+def _extra_gpus(windows, todo, most=None):
+    """How many GPUs to add to the first for the clips in todo. An extra GPU does no less work in total: it only
+    shortens the wait, and costs its start (about a minute loading the models) and its 60 idle seconds at the end,
+    all billed. So one is added for every FRAMES_PER_GPU frames of work beyond the first GPU's share, counting frames
+    and not clips: a scouting piece is 60 frames and a swing's clip can be 200. Never more than one per clip."""
+    most = EXTRA_GPUS if most is None else most
+    frames = sum(max(1, (windows[k]["f1"] - windows[k]["f0"] + 1) // max(1, int(windows[k].get("step", 1)))) if "f1" in windows[k] and "f0" in windows[k] else 90
+                 for k in todo)                                # a clip of unknown length counts as three seconds
+    return int(min(most, max(0, -(-frames // FRAMES_PER_GPU) - 1), max(0, len(todo) - 1)))
 
 
 def _share_out(todo, local, remote, stopped, extra, report, patience=240.0, poll=2.0):
@@ -464,9 +498,13 @@ def _result_counts(d, p):
     return out
 
 
-@app.function(image=web_image, volumes={"/data": data}, secrets=[access, stage], timeout=1800, cpu=8, memory=16384,
-              max_containers=2, scaledown_window=900, restrict_modal_access=True)      # stays up 15 minutes after the last
-#                                                  request, so a CPU stage finishes even if the phone goes to sleep
+# The web machine is up for as long as the page is open (the page asks for the status every 5 seconds), which is the
+# whole GPU stage and then scaledown_window more, and what it reserves is billed all that time. 8 cores and 16 GB for
+# 15 minutes after the last request was about 13 cents a job for nothing; 4 cores are reserved now (it can still use
+# more when the machine has them, billed as used) and it stays 5 minutes. A CPU stage keeps the machine up itself
+# (_background calls /api/check every 25 seconds), so the wait after the last request is not what lets it finish.
+@app.function(image=web_image, volumes={"/data": data}, secrets=[access, stage], timeout=1800, cpu=WEB_CPU, memory=16384,
+              max_containers=2, scaledown_window=WEB_STAYS_S, restrict_modal_access=True)
 @modal.concurrent(max_inputs=20)
 @modal.asgi_app()
 def web():
@@ -749,10 +787,10 @@ def web():
     return api
 
 
-@app.function(image=gpu_image, gpu=GPU_TYPES, cpu=4,
-              memory=32768,      # one long rally is one clip: 30 seconds of it is estimated to need about 25 GB
+@app.function(image=gpu_image, gpu=GPU_TYPES, cpu=GPU_CPU,
+              memory=GPU_RAM_MB,
               volumes={"/models": models, "/data": data}, secrets=[access, stage], timeout=3000,
-              max_containers=1, scaledown_window=180, restrict_modal_access=True)
+              max_containers=1, scaledown_window=90, restrict_modal_access=True)
 @modal.concurrent(max_inputs=8)
 @modal.asgi_app()
 def analyze():
@@ -788,7 +826,7 @@ def analyze():
         gpu_before = _read_status(job).get("gpu_seconds", 0)
         me = _urls()[1]
         far = me.replace("-analyze.", "-worker.")
-        extra = EXTRA_GPUS if far and far != me else 0         # an address we cannot turn into the worker's: go alone
+        extra = _extra_gpus(p["windows"], todo) if far and far != me else 0         # an address we cannot turn into the worker's: go alone
 
         def report(count, seconds, gpus):
             step, pct = _hits_progress(p, before, count, n, gpus)
@@ -834,6 +872,10 @@ def analyze():
         W, H, T = _prepare_clip(d, prm)
         res = core().run_core(d, 4, progress=lambda m: _write_status(job, step=m))
         os.replace(f"{d}/out/shot.npz", f"{d}/shot.npz")
+        try:                                                   # clip mode holds the most in memory (every player, every frame):
+            json.dump(res, open(f"{d}/timing.json", "w"), default=str)      # the peak that GPU_RAM_MB should be set from
+        except Exception:
+            pass
         env = dict(os.environ, PYTHONPATH=CODE_DIR)
         _write_status(job, step="Tracking the ball and reading each shot", pct=80)
         a = [sys.executable, f"{CODE_DIR}/shots.py", d, f"{d}/clip.mp4", "auto"] + ([] if prm["slowmo"] else ["30"])
@@ -893,7 +935,7 @@ def analyze():
     return api
 
 
-@app.function(image=gpu_image, gpu=GPU_TYPES, cpu=4, memory=32768,
+@app.function(image=gpu_image, gpu=GPU_TYPES, cpu=GPU_CPU, memory=GPU_RAM_MB,
               volumes={"/models": models, "/data": data}, secrets=[access, stage], timeout=1800,
               max_containers=EXTRA_GPUS, scaledown_window=60, restrict_modal_access=True)
 @modal.asgi_app()
