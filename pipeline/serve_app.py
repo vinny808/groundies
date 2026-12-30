@@ -495,7 +495,7 @@ def web():
 
     @api.post("/api/upload")
     async def upload(request: Request, start: float = 0.0, seconds: float = 8.0, slowmo: int = 0, mode: str = "hits",
-                     who_x: float = -1.0, who_y: float = -1.0, who_t: float = 0.0,
+                     who_x: float = -1.0, who_y: float = -1.0, who_t: float = 0.0, everyone: int = 0,
                      name: str = "clip.mp4", x_access_code: str = Header(None)):
         if not _check(x_access_code):
             raise HTTPException(401, "Wrong access code")
@@ -522,7 +522,7 @@ def web():
         if n < 1000:
             raise HTTPException(400, "Empty upload")
         who = [who_x, who_y, max(0.0, who_t)] if 0 <= who_x <= 1 and 0 <= who_y <= 1 else None      # the player the user tapped: share of width, of height, seconds into the chosen stretch
-        json.dump(dict(start=start, seconds=seconds, slowmo=int(bool(slowmo)), mode=mode, input=f"input{ext}", name=name[:120], who=who),
+        json.dump(dict(start=start, seconds=seconds, slowmo=int(bool(slowmo)), mode=mode, input=f"input{ext}", name=name[:120], who=who, everyone=int(bool(everyone))),
                   open(f"{d}/params.json", "w"))
         _write_status(job, state="uploaded", step="Uploaded", mode=mode, pct=3, created=time.time(), mb=round(n / 1e6, 1),
                       name=name[:80], seconds=seconds)
@@ -553,8 +553,10 @@ def web():
             sys.path.insert(0, CODE_DIR)
             import importlib, hits_first
             importlib.reload(hits_first)
+            tapped_ = bool(prm.get("who")) and os.path.exists(f"{d}/who.png")
             p = hits_first.plan(f"{d}/clip.mp4", d, 1, progress=lambda m: _write_status(job, step=m, pct=12),
-                                scout=True, everyone=not (prm.get("who") and os.path.exists(f"{d}/who.png")))      # hits are found from swings: the tapped player's, or everyone's
+                                scout=bool(tapped_ or prm.get("everyone")), everyone=bool(prm.get("everyone")) and not tapped_)
+            # tapped player: their swings. "Every player" ticked: everyone's swings (slow). Neither: hits from the ball's path.
             n = len(p["windows"])
             if n == 0:
                 json.dump(dict(events=[dict(frame=int(b), t=round(b / 30, 2), event="bounce") for b in p["bounces"]]), open(f"{d}/shots.json", "w"))

@@ -348,11 +348,13 @@ only if it starts after the change.
 
 ## Everyone by default, and every swing shown (from 0.11.0)
 
-- **Everyone.** With no player tapped, whole-video mode now scouts up to four people in each piece. The same player
+- **Everyone (opt-in: a tick box on the page, `everyone=1` on upload).** Whole-video mode scouts up to four people in each piece. The same player
   in different pieces is recognised by their clothes (`group_players`, `scout_tracks`); anyone seen in under 30% of
   the pieces is treated as a passer-by. Each player's swings are found and cut into clips as before, and the table
   names them "Player 1" (biggest in the picture) and so on. Tapping a player still limits the run to that player.
-  The ball-path route to finding hits (`likely_hits`) is no longer used by the upload page.
+  With neither a tap nor the tick box, hits are found from the ball's path as before (`likely_hits`).
+  Staging, one 43 s drill clip: 27.9 min and 2,748 GPU-seconds; three "players" were followed where two were on the
+  court (people smaller than 0.35 of the biggest player are left out, which was not enough here).
 - **Every swing shown.** A swing with no hit beside it used to be listed without video. Now `add_swing_events` adds it
   to the clip's `shots.json` with `ball_seen: false`, `render.py` treats the swing frames in `hints.json` as moments
   to show, and the video and table call it a swing, not a hit, with no ball speed or shot type.
