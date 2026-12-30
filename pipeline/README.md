@@ -283,7 +283,7 @@ What is on screen, and what each thing is allowed to claim:
 ## Choosing which player to follow (from 0.9.0)
 
 In whole-video mode the page lets the user freeze a frame and tap one player. The tap travels with the upload
-(`who_x`, `who_y` as shares of the picture, `who_t` seconds into the chosen stretch); the still is saved as `who.jpg`.
+(`who_x`, `who_y` as shares of the picture, `who_t` seconds into the chosen stretch); the still is saved as `who.png`.
 On the GPU the tapped player is described by the colours of their shirt and shorts (`who.py`), and at each possible hit
 the people near the ball are compared with that description. A hit is kept only if the tapped player is the one at
 the ball; otherwise it is skipped as "no player: this hit was not by the player you chose".

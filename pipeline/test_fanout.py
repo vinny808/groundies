@@ -161,9 +161,9 @@ class Window(unittest.TestCase):
                 seen.update(more); os.makedirs(f"{wd}/out", exist_ok=True); open(f"{wd}/out/shot.npz", "w").write("x")
         SA._window("job", 0, Core()); self.assertEqual(seen, {})
         os.remove(f"{self.d}/w00/shot.npz")
-        json.dump(dict(who=[0.25, 0.6, 3.0]), open(f"{self.d}/params.json", "w")); open(f"{self.d}/who.jpg", "w").write("x")
+        json.dump(dict(who=[0.25, 0.6, 3.0]), open(f"{self.d}/params.json", "w")); open(f"{self.d}/who.png", "w").write("x")
         SA._window("job", 0, Core())
-        self.assertEqual(seen["pick"], dict(img=f"{self.d}/who.jpg", x=0.25, y=0.6))
+        self.assertEqual(seen["pick"], dict(img=f"{self.d}/who.png", x=0.25, y=0.6))
 
     def test_result_is_moved_into_place(self):
         SA._window("job", 0, self.core()); self.assertTrue(os.path.exists(f"{self.d}/w00/shot.npz"))

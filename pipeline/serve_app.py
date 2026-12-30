@@ -229,7 +229,7 @@ def _window(job, k, g, strict=False):
         t1 = time.time()
         try:
             prm = json.load(open(f"{d}/params.json")) if os.path.exists(f"{d}/params.json") else {}
-            more = dict(pick=dict(img=f"{d}/who.jpg", x=prm["who"][0], y=prm["who"][1])) if prm.get("who") and os.path.exists(f"{d}/who.jpg") else {}
+            more = dict(pick=dict(img=f"{d}/who.png", x=prm["who"][0], y=prm["who"][1])) if prm.get("who") and os.path.exists(f"{d}/who.png") else {}
             g.run_core(wd, 1, focus=tuple(w["focus"]) if w.get("focus") else None, **more)     # pick: only this player's hits
             os.replace(f"{wd}/out/shot.npz", f"{wd}/shot.npz")
         except Exception as e:
@@ -317,6 +317,7 @@ def _share_out(todo, local, remote, stopped, extra, report, patience=240.0, poll
 
 
 STUDY_LIMIT = 300          # seconds one hit's 3D study may take (about 25 s on two CPUs when measured) before it is given up
+STUDY_HITS_MAX = 8            # at most this many hits of one clip get a 3D study
 
 
 def _join_studies(d, parts):
@@ -375,9 +376,17 @@ def _prepare_clip(d, prm):
     except OSError:
         pass
     if prm.get("who"):                                         # the still the user tapped their player on
-        import subprocess
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{min(prm['who'][2], max(0.0, T / 30 - 0.1)):.3f}", "-i", f"{d}/clip.mp4",
-                        "-frames:v", "1", "-q:v", "2", f"{d}/who.jpg"], capture_output=True)
+        # Read with OpenCV, like every frame the player is later compared against. ffmpeg's own still of an iPhone HDR
+        # video comes out in visibly different colours, and the player was then not recognised.
+        import cv2
+        cap = cv2.VideoCapture(f"{d}/clip.mp4"); want = int(min(max(0, round(prm["who"][2] * 30)), max(0, T - 2))); fr = None
+        for _ in range(want + 1):
+            ok, x = cap.read()
+            if not ok:
+                break
+            fr = x
+        if fr is not None:
+            cv2.imwrite(f"{d}/who.png", fr)
     return W, H, T
 
 
@@ -532,11 +541,15 @@ def web():
                         # An extra: whatever goes wrong here (too slow, no hit in the scene, a crash) must not cost the
                         # breakdown, so it is caught and noted, and this hit is simply left out of the study.
                         try:
-                            r = subprocess.run([sys.executable, f"{CODE_DIR}/study.py", f"{wd}/study_part.mp4", scratch], capture_output=True, text=True, env=env, cwd="/tmp", timeout=STUDY_LIMIT)
-                            if r.returncode == 0 and os.path.exists(f"{wd}/study_part.mp4"):
-                                os.replace(f"{wd}/study_part.mp4", f"{wd}/study.mp4")
-                            else:
-                                open(f"{wd}/study_error.txt", "w").write(((r.stderr or "") + (r.stdout or ""))[-2000:])
+                            for hk in range(STUDY_HITS_MAX):     # a clip can hold several hits (a rally at one player): a study of each
+                                r = subprocess.run([sys.executable, f"{CODE_DIR}/study.py", f"{wd}/study_part.mp4", scratch], capture_output=True, text=True,
+                                                   env=dict(env, STUDY_HIT=str(hk)), cwd="/tmp", timeout=STUDY_LIMIT)
+                                if r.returncode == 0 and os.path.exists(f"{wd}/study_part.mp4"):
+                                    os.replace(f"{wd}/study_part.mp4", f"{wd}/study.mp4" if hk == 0 else f"{wd}/study_{hk}.mp4")
+                                else:
+                                    if hk == 0 or "no such hit" not in ((r.stderr or "") + (r.stdout or "")):
+                                        open(f"{wd}/study_error.txt", "w").write(((r.stderr or "") + (r.stdout or ""))[-2000:])
+                                    break
                         except Exception as e:
                             try:
                                 open(f"{wd}/study_error.txt", "w").write(f"{type(e).__name__}: {e}"[-2000:])
@@ -555,7 +568,7 @@ def web():
             has_video = os.path.exists(f"{d}/reel.mp4")
             if has_video:
                 os.replace(f"{d}/reel.mp4", f"{d}/breakdown.mp4")
-            has_study = _join_studies(d, [f"{d}/{w['dir']}/study.mp4" for w in hit_wins])
+            has_study = _join_studies(d, [f"{d}/{w['dir']}/{n}" for w in hit_wins for n in ["study.mp4"] + [f"study_{k}.mp4" for k in range(1, STUDY_HITS_MAX)]])
             st = _read_status(job)
             _write_status(job, state="done", step="Done", pct=100, finished=time.time(),
                           summary=dict(mode="hits", hits=len(hit_wins), candidates=len(p["windows"]), frames=p["video_frames"],
