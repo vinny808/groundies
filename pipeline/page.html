@@ -47,6 +47,7 @@
   .hidden { display:none; }
   footer { color:var(--dim); font-size:13px; text-align:center; margin-top:26px; }
 </style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" defer></script>
 </head>
 <body>
 <main>
@@ -107,6 +108,14 @@
     <div class="stepper speeds hidden" id="which">
       <button class="ghost on" data-which="video">Breakdown</button>
       <button class="ghost" data-which="study">3D study: ten views</button>
+      <button class="ghost hidden" data-which="viewer" id="viewerTab">3D: your own angle</button>
+    </div>
+    <div id="viewer" class="hidden">
+      <canvas id="v3d" style="width:100%; aspect-ratio:1/1; border-radius:10px; background:#10141a; display:block; touch-action:none;"></canvas>
+      <div class="stepper"><button class="ghost" id="vPrevSw">&#9664;&#xFE0E; Swing</button><button class="ghost" id="vPlay">Pause</button><button class="ghost" id="vNextSw">Swing &#9654;&#xFE0E;</button></div>
+      <input type="range" id="vScrub" min="0" max="1" value="0" step="1" style="width:100%; margin-top:10px;" aria-label="Move through the swing">
+      <div class="stepper speeds" id="vViews"><button class="ghost" data-v="front">Front</button><button class="ghost" data-v="side">Side</button><button class="ghost" data-v="back">Back</button><button class="ghost" data-v="top">Top</button><button class="ghost" data-v="hand">Hand</button></div>
+      <div id="vMsg" class="msg dim">Drag to turn. Pinch or scroll to zoom. Two fingers to slide.</div>
     </div>
     <video id="result" controls playsinline loop></video>
     <div class="stepper" id="stepper">
@@ -343,7 +352,7 @@ async function done(job, s) {
     if (cur !== job) return;                                 // another result was opened while this one was loading
     blob = blobs.video = got; $("result").src = urls.video = URL.createObjectURL(blob);
   }
-  show("which", !!m.study && !m.no_video);
+  show("which", !!m.study && !m.no_video); show("viewerTab", !!m.scenes); V3.n = m.scenes || 0; V3.k = 0; V3.cache = {}; show("viewer", false); show("result", !m.no_video);
   $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o.dataset.which === "video"));
   const secs = Math.round((m.frames || 0) / 30);
   $("summary").textContent = m.mode === "hits" && m.swings != null ? followedText(m, secs) : m.mode === "hits"
@@ -406,6 +415,10 @@ function table(d, m) {
 // fetched when asked for. Save and the frame buttons act on whichever is showing.
 $("which").querySelectorAll("button").forEach(b => b.onclick = async () => {
   const w = b.dataset.which, job = cur, mine = ++tapNo;      // the latest tap wins: a slow download must not replace what was chosen after it
+  const isV = w === "viewer";
+  show("viewer", isV); show("result", !isV); show("stepper", !isV); show("speeds", !isV); show("save", !isV);
+  if (isV) { $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o === b)); $("result").pause(); $("frameMsg").textContent = ""; openSwing(job, V3.k || 0); return; }
+  V3.playing = false;
   if (!blobs[w]) {
     b.disabled = true; $("frameMsg").textContent = "Loading the 3D study…";
     let got = null;
@@ -420,6 +433,113 @@ $("which").querySelectorAll("button").forEach(b => b.onclick = async () => {
   $("frameMsg").textContent = "Tap Frame to move one frame at a time. Hold it to keep stepping.";
   $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o === b));
 });
+
+// 3D viewer: one swing at a time, turned about by the user. The scene file holds the body in every frame (study.export on
+// the server). The server's world has z away from the camera; three.js has z towards the viewer, so z is negated on the way
+// in, which keeps left and right the way they are in the video.
+const V3 = { n:0, k:0, cache:{}, playing:false, f:0, az:0.6, el:0.25, dist:5, tx:0, ty:0.9, tz:0 };
+function parseScene(buf) {
+  const dv = new DataView(buf), hl = dv.getUint32(0, true), h = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hl)));
+  let o = 4 + hl; const nv = h.frames * h.points * 3;
+  h.V = new Int16Array(buf, o, nv); o += Math.ceil(nv * 2 / 4) * 4;
+  h.C = new Uint8Array(buf, o, h.points * 3); o += Math.ceil(h.points * 3 / 4) * 4;
+  h.F = new Uint32Array(buf, o, h.triangles * 3); return h;
+}
+function speedColour(x) {                                   // blue, green, yellow, red: slow to fast, as in the study video
+  const s = [[60,200,235],[90,225,150],[240,225,70],[250,150,60],[235,60,50]], t = Math.min(0.999, Math.max(0, x)) * 4, i = Math.floor(t), u = t - i;
+  return [0,1,2].map(c => (s[i][c] * (1 - u) + s[i + 1][c] * u) / 255);
+}
+function build3(h) {
+  if (!V3.r) {
+    V3.r = new THREE.WebGLRenderer({ canvas:$("v3d"), antialias:true }); V3.r.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    V3.cam = new THREE.PerspectiveCamera(32, 1, 0.05, 100);
+  }
+  const sc = new THREE.Scene(); sc.background = new THREE.Color(0x10141a);
+  sc.add(new THREE.HemisphereLight(0xffffff, 0x556070, 0.95)); const dl = new THREE.DirectionalLight(0xffffff, 0.45); dl.position.set(2, 5, 3); sc.add(dl);
+  const fl = new THREE.Mesh(new THREE.CircleGeometry(7, 48), new THREE.MeshLambertMaterial({ color:new THREE.Color(h.floor[0] / 255, h.floor[1] / 255, h.floor[2] / 255) }));
+  fl.rotation.x = -Math.PI / 2; sc.add(fl);
+  const grid = new THREE.GridHelper(14, 14, 0xffffff, 0xffffff); grid.material.opacity = 0.12; grid.material.transparent = true; grid.position.y = 0.003; sc.add(grid);
+  const g = new THREE.BufferGeometry(); h.pos = new Float32Array(h.points * 3);
+  g.setAttribute("position", new THREE.BufferAttribute(h.pos, 3));
+  const col = new Float32Array(h.points * 3); for (let i = 0; i < col.length; i++) col[i] = h.C[i] / 255;
+  g.setAttribute("color", new THREE.BufferAttribute(col, 3)); g.setIndex(new THREE.BufferAttribute(h.F, 1));
+  h.mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors:true, side:THREE.DoubleSide })); sc.add(h.mesh);
+  // ribbon: a tube would be nicer; a line with a dark twin is enough to read on a phone
+  const rp = new Float32Array(h.frames * 3), rc = new Float32Array(h.frames * 3);
+  h.path.forEach((q, i) => { rp[i * 3] = q[0]; rp[i * 3 + 1] = q[1]; rp[i * 3 + 2] = -q[2]; const c = speedColour(h.speed[i]); rc[i * 3] = c[0]; rc[i * 3 + 1] = c[1]; rc[i * 3 + 2] = c[2]; });
+  const rg = new THREE.BufferGeometry(); rg.setAttribute("position", new THREE.BufferAttribute(rp, 3)); rg.setAttribute("color", new THREE.BufferAttribute(rc, 3));
+  h.rib = new THREE.Line(rg, new THREE.LineBasicMaterial({ vertexColors:true, linewidth:3, depthTest:false })); h.rib.renderOrder = 5; sc.add(h.rib);
+  h.dots = new THREE.Points(rg, new THREE.PointsMaterial({ vertexColors:true, size:0.045, depthTest:false })); h.dots.renderOrder = 6; sc.add(h.dots);
+  const pg = new THREE.BufferGeometry(); h.ppos = new Float32Array(22 * 9); pg.setAttribute("position", new THREE.BufferAttribute(h.ppos, 3));
+  h.pad = new THREE.Mesh(pg, new THREE.MeshLambertMaterial({ color:0x26262a, side:THREE.DoubleSide })); sc.add(h.pad);
+  h.scene = sc; V3.ty = h.height * 0.55; V3.dist = Math.max(3.2, h.height * 2.6); V3.tx = 0; V3.tz = 0;
+}
+function frame3(h, f) {
+  const o = f * h.points * 3, p = h.pos, u = h.unit, V = h.V;
+  for (let i = 0; i < p.length; i += 3) { p[i] = V[o + i] * u; p[i + 1] = V[o + i + 1] * u; p[i + 2] = -V[o + i + 2] * u; }
+  h.mesh.geometry.attributes.position.needsUpdate = true; h.mesh.geometry.computeVertexNormals();
+  h.rib.geometry.setDrawRange(0, f + 1);
+  const pd = h.paddle[f]; h.pad.visible = !!pd;
+  if (pd) { for (let i = 0; i < pd.length && i * 3 < h.ppos.length; i++) { h.ppos[i * 3] = pd[i][0]; h.ppos[i * 3 + 1] = pd[i][1]; h.ppos[i * 3 + 2] = -pd[i][2]; }
+    h.pad.geometry.setDrawRange(0, pd.length); h.pad.geometry.attributes.position.needsUpdate = true; h.pad.geometry.computeVertexNormals(); }
+}
+function draw3() {
+  const h = V3.h; if (!h || $("viewer").classList.contains("hidden")) return;
+  const c = $("v3d"), w = c.clientWidth, ht = c.clientHeight; if (c.width !== Math.round(w * V3.r.getPixelRatio())) V3.r.setSize(w, ht, false);
+  const ce = Math.cos(V3.el), x = V3.tx + V3.dist * ce * Math.sin(V3.az), y = V3.ty + V3.dist * Math.sin(V3.el), z = V3.tz + V3.dist * ce * Math.cos(V3.az);
+  V3.cam.position.set(x, Math.max(0.05, y), z); V3.cam.up.set(0, 1, 0); V3.cam.lookAt(V3.tx, V3.ty, V3.tz); V3.cam.aspect = w / ht; V3.cam.updateProjectionMatrix();
+  V3.r.render(h.scene, V3.cam);
+}
+function setFrame3(f) {
+  const h = V3.h; if (!h) return; V3.f = Math.max(0, Math.min(h.frames - 1, f)); frame3(h, Math.round(V3.f)); $("vScrub").value = Math.round(V3.f);
+  const at = Math.round(V3.f) === h.hit ? " \u00b7 contact" : "";
+  $("vMsg").textContent = "Swing " + (V3.k + 1) + " of " + V3.n + " \u00b7 frame " + (Math.round(V3.f) + 1) + " of " + h.frames + at + " \u00b7 line: " + h.ribbon + " path" + (h.paddle[Math.round(V3.f)] ? "" : " \u00b7 paddle not clear here, not drawn");
+  draw3();
+}
+function tick3(t) {                                         // half speed; a short hold on the last frame, then round again
+  if (!V3.playing || !V3.h) return;
+  if (V3.last != null) { V3.pf = (V3.pf || 0) + (t - V3.last) / 1000 * 15; if (V3.pf > V3.h.frames - 1 + 8) V3.pf = 0; setFrame3(Math.min(V3.pf, V3.h.frames - 1)); }
+  V3.last = t; requestAnimationFrame(tick3);
+}
+function play3(on) { V3.playing = on; V3.last = null; V3.pf = V3.f; $("vPlay").textContent = on ? "Pause" : "Play"; if (on) requestAnimationFrame(tick3); }
+async function openSwing(job, k) {
+  if (!window.THREE) { $("vMsg").textContent = "The 3D viewer could not load (no connection to the 3D library)."; return; }
+  V3.k = Math.max(0, Math.min(V3.n - 1, k)); play3(false); $("vMsg").textContent = "Loading swing " + (V3.k + 1) + " of " + V3.n + "…";
+  if (!V3.cache[V3.k]) {
+    let buf = null;
+    try { const r = await fetch("api/scene/" + job + "/" + V3.k, { headers:H() }); if (r.ok) buf = await r.arrayBuffer(); } catch(e) {}
+    if (job !== cur) return;
+    if (!buf) { $("vMsg").textContent = "That swing could not be loaded. Tap Swing to try again."; return; }
+    try { const h = parseScene(buf); build3(h); V3.cache[V3.k] = h; } catch(e) { $("vMsg").textContent = "That swing could not be shown on this device."; return; }
+    Object.keys(V3.cache).forEach(q => { if (Math.abs(q - V3.k) > 1) { const o = V3.cache[q]; o.mesh.geometry.dispose(); o.rib.geometry.dispose(); o.pad.geometry.dispose(); delete V3.cache[q]; } });   // a phone cannot hold many
+  }
+  V3.h = V3.cache[V3.k]; V3.ty = V3.h.height * 0.55; $("vScrub").max = V3.h.frames - 1; setFrame3(0); play3(true);
+}
+$("vPrevSw").onclick = () => openSwing(cur, V3.k - 1); $("vNextSw").onclick = () => openSwing(cur, V3.k + 1);
+$("vPlay").onclick = () => play3(!V3.playing);
+$("vScrub").oninput = e => { play3(false); setFrame3(+e.target.value); };
+$("vViews").querySelectorAll("button").forEach(b => b.onclick = () => {
+  const h = V3.h; if (!h) return; const v = b.dataset.v; V3.tx = 0; V3.tz = 0; V3.ty = h.height * 0.55; V3.dist = Math.max(3.2, h.height * 2.6);
+  if (v === "front") { V3.az = 0; V3.el = 0.12; } else if (v === "side") { V3.az = Math.PI / 2; V3.el = 0.12; } else if (v === "back") { V3.az = Math.PI; V3.el = 0.15; }
+  else if (v === "top") { V3.az = 0; V3.el = 1.5; }
+  else { const q = h.path[Math.round(V3.f)]; V3.tx = q[0]; V3.ty = q[1]; V3.tz = -q[2]; V3.dist = 1.4; }
+  draw3();
+});
+(() => {                                                    // one finger turns, two fingers zoom and slide, the wheel zooms
+  const c = $("v3d"), pts = new Map(); let pd = 0, pm = null;
+  const span = () => { const a = [...pts.values()]; return [Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y), (a[0].x + a[1].x) / 2, (a[0].y + a[1].y) / 2]; };
+  c.addEventListener("pointerdown", e => { c.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x:e.clientX, y:e.clientY }); if (pts.size === 2) { const s = span(); pd = s[0]; pm = [s[1], s[2]]; } });
+  c.addEventListener("pointermove", e => {
+    const o = pts.get(e.pointerId); if (!o) return; const dx = e.clientX - o.x, dy = e.clientY - o.y; pts.set(e.pointerId, { x:e.clientX, y:e.clientY });
+    if (pts.size === 1) { V3.az -= dx * 0.008; V3.el = Math.max(-0.05, Math.min(1.55, V3.el + dy * 0.008)); }
+    else if (pts.size === 2) { const s = span(); if (pd > 0) V3.dist = Math.max(0.6, Math.min(20, V3.dist * pd / Math.max(1, s[0]))); pd = s[0];
+      const k = V3.dist * 0.0012, mx = s[1] - pm[0], my = s[2] - pm[1]; V3.tx -= mx * k * Math.cos(V3.az); V3.tz += mx * k * Math.sin(V3.az); V3.ty = Math.max(0, V3.ty + my * k); pm = [s[1], s[2]]; }
+    draw3();
+  });
+  ["pointerup", "pointercancel", "pointerleave"].forEach(n => c.addEventListener(n, e => { pts.delete(e.pointerId); pd = 0; }));
+  c.addEventListener("wheel", e => { e.preventDefault(); V3.dist = Math.max(0.6, Math.min(20, V3.dist * (1 + Math.sign(e.deltaY) * 0.1))); draw3(); }, { passive:false });
+  window.addEventListener("resize", draw3);
+})();
 
 // Frame by frame. The breakdown video is always 30 frames a second; each step lands in the middle of a frame so the
 // player cannot round it to the one before or after.

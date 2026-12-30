@@ -609,6 +609,36 @@ def panel(S, view, k, hold, turn=None, D=None):
 _SC = []                                                     # the scenes, shared with the drawing processes
 
 
+def export(S, out):
+    """One swing as a file the page's 3D viewer can turn about freely: the body in every frame, its colours, the
+    paddle where it was fitted, and the path ribbon. Layout: uint32 header length, JSON header, padding to 4 bytes,
+    int16 body points (frames x points x 3, in units of `unit` metres, centred under the player), uint8 colours
+    (points x 3, red-green-blue), padding to 4 bytes, uint32 triangles. World: x right, y up, z away from the camera."""
+    import struct
+    fr = list(range(S.a0, S.a1 + 1)); c = np.array([S.centre[0], 0.0, S.centre[2]]); U = 0.0005
+    V = np.stack([np.asarray(S.body(i), float) - c for i in fr])
+    floor = floor_colour(S)
+    pads = []
+    for i in fr:
+        ok = bool(S.measured[max(0, i - 1):i + 2].any())
+        pads.append([[round(float(v), 4) for v in (p - c)] for p in paddle_tris(S.G[i], unit(S.A[i]), unit(S.N[i]))[0].reshape(-1, 3)] if ok else None)
+    sp = np.asarray(S.speed[S.a0:S.a1 + 1], float); top = float(np.nanpercentile(sp, 98)) if np.isfinite(sp).any() else 1.0
+    head = dict(frames=len(fr), points=int(V.shape[1]), triangles=int(len(S.faces)), unit=U, hit=int(S.fh - S.a0), fps=S.fps or None,
+                name=S.name, ribbon=S.kind, height=round(float(S.height), 3), hand=getattr(S, "hand_side", None),
+                path=[[round(float(v), 4) for v in (p - c)] for p in S.path[S.a0:S.a1 + 1]],
+                speed=[round(float(v) / max(top, 1e-9), 3) if np.isfinite(v) else 0.0 for v in sp],
+                tip_mph=round(float(S.tip_mps) * MPH, 1) if getattr(S, "tip_mps", None) else None,
+                paddle=pads, floor=[int(floor[2]), int(floor[1]), int(floor[0])],
+                seen_share=round(float(getattr(S, "seen_share", 0)), 2),
+                note="Colours come from the video. The side the camera never saw is filled in by guess.")
+    hb = json.dumps(head).encode(); hb += b" " * (-len(hb) % 4)
+    q = np.clip(np.round(V / U), -32767, 32767).astype("<i2").tobytes()
+    cb = np.clip(S.cols[:, ::-1], 0, 255).astype(np.uint8).tobytes(); cb += b"\0" * (-len(cb) % 4)
+    with open(out, "wb") as f:
+        f.write(struct.pack("<I", len(hb))); f.write(hb); f.write(q + b"\0" * (-len(q) % 4)); f.write(cb); f.write(np.asarray(S.faces, "<u4").tobytes())
+    return head
+
+
 def _draw(job):
     view, o, hold, turn, D = job
     return np.concatenate([panel(S, view, S.fh + o, hold, turn, D) for S in _SC], 1)
@@ -637,6 +667,13 @@ def main(argv=None):
         d = a.pop(0); name = a.pop(0) if a and not os.path.isdir(a[0]) else ""
         _SC.append(Scene(d, name))
     scenes = _SC; W = PW * len(scenes); D = max(S.D for S in scenes)       # both players at the same scale
+    if os.environ.get("STUDY_EXPORT"):                       # the same swing for the page's own-angle viewer
+        try:
+            export(scenes[0], os.environ["STUDY_EXPORT"])
+        except Exception as e:
+            print("export failed:", e, flush=True)
+    if os.environ.get("STUDY_EXPORT_ONLY"):
+        return
     lo = min(S.fh - S.a0 for S in scenes); hi = min(S.a1 - S.fh for S in scenes); nfr = 0
     views = chosen_views(os.environ.get("STUDY_VIEWS", ""))
     if not views:

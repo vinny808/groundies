@@ -623,7 +623,7 @@ def web():
                         try:
                             for hk in range(STUDY_HITS_MAX):     # a clip can hold several hits (a rally at one player): a study of each
                                 r = subprocess.run([sys.executable, f"{CODE_DIR}/study.py", f"{wd}/study_part.mp4", scratch], capture_output=True, text=True,
-                                                   env=dict(env, STUDY_HIT=str(hk)), cwd="/tmp", timeout=STUDY_LIMIT)
+                                                   env=dict(env, STUDY_HIT=str(hk), STUDY_EXPORT=f"{wd}/scene_{hk}.bin"), cwd="/tmp", timeout=STUDY_LIMIT)
                                 if r.returncode == 0 and os.path.exists(f"{wd}/study_part.mp4"):
                                     os.replace(f"{wd}/study_part.mp4", f"{wd}/study.mp4" if hk == 0 else f"{wd}/study_{hk}.mp4")
                                 else:
@@ -648,11 +648,14 @@ def web():
             has_video = os.path.exists(f"{d}/reel.mp4")
             if has_video:
                 os.replace(f"{d}/reel.mp4", f"{d}/breakdown.mp4")
+            # each swing's 3D scene, for the page's own-angle viewer, in the order of the hits
+            scenes = [f"{w['dir']}/scene_{k}.bin" for w in hit_wins for k in range(STUDY_HITS_MAX) if os.path.exists(f"{d}/{w['dir']}/scene_{k}.bin")]
+            json.dump(scenes, open(f"{d}/scenes.json", "w"))
             has_study = _join_studies(d, [f"{d}/{w['dir']}/{n}" for w in hit_wins for n in ["study.mp4"] + [f"study_{k}.mp4" for k in range(1, STUDY_HITS_MAX)]])
             st = _read_status(job)
             _write_status(job, state="done", step="Done", pct=100, finished=time.time(),
                           summary=dict(mode="hits", frames=p["video_frames"],
-                                       gpu_frames=p["gpu_frames"] + p.get("scout_frames", 0), gpu_seconds=st.get("gpu_seconds"), no_video=not has_video, study=has_study,
+                                       gpu_frames=p["gpu_frames"] + p.get("scout_frames", 0), gpu_seconds=st.get("gpu_seconds"), no_video=not has_video, study=has_study, scenes=len(scenes),
                                        **_result_counts(d, p)))
             return "done"
         _background(job, work, (f"{_urls()[0]}/api/check",), 7200)
@@ -703,6 +706,18 @@ def web():
         if not os.path.exists(p):
             raise HTTPException(404, "Not ready")
         return JSONResponse(json.load(open(p)))
+
+    @api.get("/api/scene/{job}/{n}")
+    def scene(job: str, n: int, x_access_code: str = Header(None)):
+        """One swing's 3D scene for the page's own-angle viewer (layout: study.export)."""
+        need(job, x_access_code)
+        try:
+            names = json.load(open(f"{JOBS}/{job}/scenes.json"))
+        except (OSError, ValueError):
+            raise HTTPException(404, "Not ready")
+        if not 0 <= n < len(names) or not re.fullmatch(r"w\d+/scene_\d+\.bin", names[n]) or not os.path.exists(f"{JOBS}/{job}/{names[n]}"):
+            raise HTTPException(404, "No such swing")
+        return FileResponse(f"{JOBS}/{job}/{names[n]}", media_type="application/octet-stream")
 
     @api.get("/api/study/{job}")
     def study(job: str, x_access_code: str = Header(None)):
