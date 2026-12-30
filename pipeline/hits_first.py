@@ -201,6 +201,8 @@ def wrist_speeds(job, p, sel=None):
 
 PLAYERS_MAX = 4     # following everyone: at most this many players
 PLAYER_SHARE = 0.3  # a person seen in fewer than this share of the pieces is a passer-by, not a player
+PLAYER_SIZE = 0.35  # a person under this share of the biggest player's height is on another court or in the stands.
+#                     From one clip: the feeder across the net was 0.47 of the near player, people on the next court about 0.2.
 
 
 def group_players(tracks, same, same_min):
@@ -285,7 +287,8 @@ def swing_plan(job, video, fps_real=30.0, progress=lambda msg: None):
         missed[why] = missed.get(why, 0) + 1
     if p.get("everyone"):
         import who
-        pls = [pl for pl in group_players(scout_tracks(job, p), who.same, who.SAME_MIN) if len(pl["sel"]) >= PLAYER_SHARE * max(1, followed)][:PLAYERS_MAX]
+        pls = [pl for pl in group_players(scout_tracks(job, p), who.same, who.SAME_MIN) if len(pl["sel"]) >= PLAYER_SHARE * max(1, followed)]
+        pls = [pl for pl in pls if pl["size"] >= PLAYER_SIZE * pls[0]["size"]][:PLAYERS_MAX]       # people on other courts are small in the picture
         sels = [(f"Player {k + 1}", pl["sel"]) for k, pl in enumerate(pls)]
     else:
         sels = [(None, None)]
