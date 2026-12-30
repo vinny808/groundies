@@ -43,6 +43,8 @@ access = modal.Secret.from_name("groundies-access" + SUF)
 stage = modal.Secret.from_dict({"GROUNDIES_STAGE": STAGE})
 
 CLIP_MAX_SECONDS = 12.0       # one short stretch, every player, every frame
+# GPU types asked for, in order of preference. GROUNDIES_GPU (set when deploying, e.g. "L4") pins one, to time it against another.
+GPU_TYPES = [g for g in os.environ.get("GROUNDIES_GPU", "").split(",") if g] or ["A10G", "L4", "L40S"]
 EXTRA_GPUS = 5                # whole-video mode: hits are analysed on this many more GPUs at once, on top of the first
 SIDE_BY_SIDE = 4              # finishing: this many shots are read, and this many hits drawn, at once
 WHOLE_MAX_SECONDS = 180.0     # whole video, hitter only around each hit
@@ -488,7 +490,9 @@ def web():
         """Which version this server would hand out now, for the page's refresh button. No access code: it says nothing private."""
         _reload()
         ver = dict(re.findall(r'(VERSION|UPDATED) = "([^"]+)"', open(f"{CODE_DIR}/version.py").read()))
-        return JSONResponse(dict(version=ver.get("VERSION", "?") + (" (staging)" if STAGE else ""), updated=ver.get("UPDATED", "?")), headers={"Cache-Control": "no-store"})
+        import hashlib
+        serve = hashlib.sha256(open(__file__, "rb").read()).hexdigest()[:12]      # which serve_app.py this container runs: the deploy script checks it
+        return JSONResponse(dict(version=ver.get("VERSION", "?") + (" (staging)" if STAGE else ""), updated=ver.get("UPDATED", "?"), serve=serve), headers={"Cache-Control": "no-store"})
 
     @api.get("/", response_class=HTMLResponse)
     def index():
@@ -745,7 +749,7 @@ def web():
     return api
 
 
-@app.function(image=gpu_image, gpu=["A10G", "L4", "L40S"], cpu=4,
+@app.function(image=gpu_image, gpu=GPU_TYPES, cpu=4,
               memory=32768,      # one long rally is one clip: 30 seconds of it is estimated to need about 25 GB
               volumes={"/models": models, "/data": data}, secrets=[access, stage], timeout=3000,
               max_containers=1, scaledown_window=180, restrict_modal_access=True)
@@ -889,7 +893,7 @@ def analyze():
     return api
 
 
-@app.function(image=gpu_image, gpu=["A10G", "L4", "L40S"], cpu=4, memory=32768,
+@app.function(image=gpu_image, gpu=GPU_TYPES, cpu=4, memory=32768,
               volumes={"/models": models, "/data": data}, secrets=[access, stage], timeout=1800,
               max_containers=EXTRA_GPUS, scaledown_window=60, restrict_modal_access=True)
 @modal.asgi_app()
