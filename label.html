@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Groundies labels</title>
+<meta name="description" content="Mark pickleball hits and known paddle face angles on a phone video. The video stays on this device. Download a labels JSON for the Groundies test set.">
+<style>
+@font-face{font-family:"Barlow Condensed";src:url("fonts/BarlowCondensed-Medium.ttf") format("truetype");font-weight:500;font-style:normal;font-display:swap}
+@font-face{font-family:"Barlow Condensed";src:url("fonts/BarlowCondensed-SemiBold.ttf") format("truetype");font-weight:600;font-style:normal;font-display:swap}
+@font-face{font-family:"Public Sans";src:url("fonts/PublicSans.ttf") format("truetype");font-weight:400 600;font-style:normal;font-display:swap}
+:root{
+  --paper:#eef1ec; --card:#fbfcfa; --ink:#14231c; --muted:#56655d; --line:#d3dad4;
+  --pine:#1c5b45; --on-pine:#f4f8f5; --work:#b4472f; --good:#1c6b4a;
+  --display:"Barlow Condensed","Arial Narrow",sans-serif; --body:"Public Sans",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--paper:#0f1714;--card:#17211d;--ink:#e6ece7;--muted:#9aaba1;--line:#2a3832;--pine:#7fcfae;--on-pine:#0d1612;--work:#ef9179;--good:#7fcfae}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--paper);color:var(--ink);font:400 16px/1.45 var(--body);-webkit-text-size-adjust:100%}
+main{max-width:640px;margin:0 auto;padding:16px 14px 120px;display:flex;flex-direction:column;gap:14px}
+h1,h2{font-family:var(--display);font-weight:600;line-height:1.1;margin:0}
+h1{font-size:32px}
+h2{font-size:22px}
+p{margin:0}
+a{color:var(--pine)}
+button,label.btn,select,input[type=text],input[type=number]{font:600 15px var(--body)}
+:focus-visible{outline:3px solid var(--pine);outline-offset:2px}
+[hidden]{display:none!important}
+.muted{color:var(--muted);font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:12px}
+label.btn,button.primary{display:block;width:100%;text-align:center;background:var(--pine);color:var(--on-pine);padding:14px;border:0;border-radius:8px;font-size:16px;cursor:pointer}
+button.ghost{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:12px 10px;cursor:pointer}
+button.danger{background:none;border:0;color:var(--work);font:600 13px var(--body);cursor:pointer}
+#file,#labelsFile{position:absolute;opacity:0;width:1px;height:1px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+@media (max-width:400px){.row,.row3{grid-template-columns:1fr}}
+fieldset{border:0;padding:0;margin:0;min-width:0}
+legend{padding:0;font-size:13px;color:var(--muted);margin-bottom:6px}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;flex-wrap:wrap}
+.seg input{position:absolute;opacity:0;pointer-events:none}
+.seg label{flex:1;min-width:4.5em;text-align:center;padding:10px 6px;font-weight:600;font-size:14px;cursor:pointer;border-left:1px solid var(--line)}
+.seg label:first-of-type{border-left:0}
+.seg input:checked+label{background:var(--pine);color:var(--on-pine)}
+.field{display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:600}
+.field input,.field select{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit}
+#stage{position:relative;background:#0b100e;border-radius:10px;overflow:hidden;width:100%;aspect-ratio:16/9;touch-action:none}
+#stage video,#stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
+#stage canvas{pointer-events:none}
+#frameBadge{position:absolute;left:8px;top:8px;background:rgba(11,16,14,.82);color:#e6ece7;font:600 14px var(--body);padding:4px 8px;border-radius:6px}
+.transport{display:flex;gap:8px;align-items:center}
+.transport button{flex:none;min-width:52px;padding:12px 8px}
+#scrub{flex:1;min-width:0;accent-color:var(--pine);height:32px}
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.marks{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.marks button{padding:14px 8px;border-radius:8px;border:0;font-size:15px;cursor:pointer}
+#markHit{background:var(--pine);color:var(--on-pine)}
+#markAngle{background:#8a5a12;color:#fff8ee}
+#markNot{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+#markClear{background:var(--card);color:var(--work);border:1px solid var(--line)}
+.list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
+.list li{display:flex;justify-content:space-between;gap:8px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:14px}
+.list button.jump{border:0;background:none;color:var(--ink);font:600 14px var(--body);text-align:left;padding:0;cursor:pointer}
+.zoom{display:flex;gap:8px;align-items:center}
+.zoom button{flex:1}
+#dock{position:fixed;left:0;right:0;bottom:0;padding:10px 14px calc(10px + env(safe-area-inset-bottom));background:color-mix(in srgb,var(--paper) 92%,transparent);border-top:1px solid var(--line);display:flex;gap:8px;max-width:640px;margin:0 auto}
+#dock button{flex:1}
+#msg{background:color-mix(in srgb,var(--work) 12%,var(--card));border:1px solid var(--work);border-radius:8px;padding:10px 12px;font-size:15px}
+#ok{background:color-mix(in srgb,var(--good) 12%,var(--card));border:1px solid var(--good);border-radius:8px;padding:10px 12px;font-size:15px}
+details{font-size:14px;color:var(--muted)}
+details summary{cursor:pointer;font-weight:600;color:var(--ink)}
+</style>
+</head>
+<body>
+<input type="file" id="file" accept="video/*">
+<input type="file" id="labelsFile" accept="application/json,.json">
+<main>
+<header>
+  <h1>Label a clip</h1>
+  <p class="muted">Load a video, step frame by frame, and mark hits and known paddle angles. The video stays on this phone. <a href="index.html">Groundies</a> · <a href="docs/labelling.md">What to film</a></p>
+</header>
+
+<section class="card" id="setupCard" aria-label="Load a video">
+  <div><label class="btn" for="file" id="fileLabel">Choose a video</label></div>
+  <div><label class="btn" for="labelsFile" id="labelsLabel" style="background:var(--card);color:var(--ink);border:1px solid var(--line)">Load labels JSON</label></div>
+  <p class="muted">Use a clip you filmed yourself. Do not upload it anywhere; this page never sends the video.</p>
+  <details>
+    <summary>What to film</summary>
+    <p class="muted">Normal speed, amateur rallies, different courts and ball colours. Add a few shots of the paddle held still at a known face angle, such as open 30 degrees. Full notes: <a href="docs/labelling.md">docs/labelling.md</a>.</p>
+  </details>
+</section>
+
+<section class="card" id="workCard" hidden aria-label="Scrub and mark">
+  <div id="msg" role="alert" hidden></div>
+  <div id="ok" hidden></div>
+  <div class="row">
+    <button type="button" class="ghost" id="changeVideo">Change video</button>
+    <label class="btn" for="labelsFile" id="labelsLabelWork" style="background:var(--card);color:var(--ink);border:1px solid var(--line);padding:12px">Load labels JSON</label>
+  </div>
+  <div class="row">
+    <label class="field">Frames a second
+      <select id="fps">
+        <option value="24">24</option>
+        <option value="25">25</option>
+        <option value="30" selected>30</option>
+        <option value="60">60</option>
+      </select>
+    </label>
+    <label class="field">Your name
+      <input type="text" id="who" maxlength="80" placeholder="Vince" autocomplete="name">
+    </label>
+  </div>
+  <div id="stage">
+    <video id="vid" playsinline muted preload="auto"></video>
+    <canvas id="overlay"></canvas>
+    <div id="frameBadge">Frame 0</div>
+  </div>
+  <div class="steps">
+    <button type="button" class="ghost" id="back10">−10</button>
+    <button type="button" class="ghost" id="back1">−1</button>
+    <button type="button" class="ghost" id="fwd1">+1</button>
+    <button type="button" class="ghost" id="fwd10">+10</button>
+  </div>
+  <div class="transport">
+    <button type="button" class="ghost" id="play">Play</button>
+    <input type="range" id="scrub" min="0" max="0" value="0" aria-label="Frame">
+  </div>
+  <p class="muted" id="timeLine">0.00 s · 0 of 0</p>
+  <div class="zoom">
+    <button type="button" class="ghost" id="zoomOut">Zoom out</button>
+    <button type="button" class="ghost" id="zoomIn">Zoom in</button>
+    <button type="button" class="ghost" id="zoomReset">Fit</button>
+  </div>
+
+  <h2>This frame</h2>
+  <fieldset><legend>Which player</legend>
+    <div class="seg" id="playerSeg">
+      <input type="radio" name="player" id="pNear" value="near" checked><label for="pNear">Near</label>
+      <input type="radio" name="player" id="pFar" value="far"><label for="pFar">Far</label>
+      <input type="radio" name="player" id="pLeft" value="left"><label for="pLeft">Left</label>
+      <input type="radio" name="player" id="pRight" value="right"><label for="pRight">Right</label>
+    </div>
+  </fieldset>
+  <fieldset><legend>Forehand or backhand</legend>
+    <div class="seg">
+      <input type="radio" name="wing" id="wFh" value="forehand" checked><label for="wFh">Forehand</label>
+      <input type="radio" name="wing" id="wBh" value="backhand"><label for="wBh">Backhand</label>
+      <input type="radio" name="wing" id="wUn" value="unknown"><label for="wUn">Not sure</label>
+    </div>
+  </fieldset>
+  <label class="field">Shot type, if you know it
+    <select id="shot">
+      <option value="">Not sure</option>
+      <option value="drive">Drive</option>
+      <option value="dink">Dink</option>
+      <option value="drop">Drop</option>
+      <option value="lob">Lob</option>
+      <option value="volley">Volley</option>
+      <option value="overhead">Overhead</option>
+      <option value="smash">Smash</option>
+      <option value="serve">Serve</option>
+      <option value="other">Other</option>
+    </select>
+  </label>
+  <fieldset><legend>Paddle face, held still</legend>
+    <div class="seg">
+      <input type="radio" name="face" id="fOpen" value="open" checked><label for="fOpen">Open</label>
+      <input type="radio" name="face" id="fFlat" value="flat"><label for="fFlat">Flat</label>
+      <input type="radio" name="face" id="fClosed" value="closed"><label for="fClosed">Closed</label>
+    </div>
+  </fieldset>
+  <label class="field">Known angle in degrees
+    <input type="number" id="degrees" min="0" max="90" step="1" value="30" inputmode="numeric">
+  </label>
+  <div class="marks">
+    <button type="button" id="markHit">Mark hit</button>
+    <button type="button" id="markAngle">Mark paddle angle</button>
+    <button type="button" id="markNot">Not a hit</button>
+    <button type="button" id="markClear">Clear this frame</button>
+  </div>
+  <p class="muted">A hit is the frame where the ball meets the paddle. A paddle-angle mark is a still pose at a known face angle, such as open 30 degrees.</p>
+</section>
+
+<section class="card" id="listCard" hidden aria-label="Marks so far">
+  <h2>Marks so far</h2>
+  <p class="muted" id="counts">No marks yet.</p>
+  <ul class="list" id="hitList"></ul>
+  <ul class="list" id="angleList"></ul>
+  <ul class="list" id="notList"></ul>
+  <label class="field">Note about this clip
+    <input type="text" id="clipNote" maxlength="200" placeholder="Normal speed, outdoor blue court, yellow ball">
+  </label>
+  <details>
+    <summary>JSON preview</summary>
+    <pre id="preview" style="white-space:pre-wrap;font-size:12px;overflow:auto;max-height:240px"></pre>
+  </details>
+</section>
+</main>
+
+<div id="dock" hidden>
+  <button type="button" class="ghost" id="copyBtn">Copy JSON</button>
+  <button type="button" class="primary" id="dlBtn">Download labels</button>
+</div>
+
+<script src="label-schema.js"></script>
+<script src="label.js"></script>
+</body>
+</html>
