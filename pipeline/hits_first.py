@@ -141,18 +141,19 @@ CLIP_MAX = 200      # frames: neighbouring swings share a clip until it would gr
 def find_swings(speed, fps_real=30.0):
     """Frames where the paddle hand is at its fastest in a swing. speed: the hand's speed relative to the hips for
     every frame (metres a second if fps_real is known, else per video-second of slow motion; NaN where unknown).
-    A swing is a local peak that stands out: at least half the clip's own fast swings (the middle one of its five
-    fastest peaks), and on
+    A swing is a local peak that stands out: at least half the clip's own fast swings (the middle one of its three
+    fastest peaks, each well above the clip's usual level), and on
     real-speed video at least SWING_MIN. Slow-motion video has no known speeds, so only the first rule applies."""
     s = np.asarray(speed, float); ok = np.isfinite(s)
     if ok.sum() < 10:
         return []
     s = np.interp(np.arange(len(s)), np.where(ok)[0], s[ok]); s = np.convolve(np.pad(s, 2, mode="edge"), np.ones(5) / 5, mode="valid")
     near = np.convolve(ok.astype(float), np.ones(5), mode="same") > 0            # a measured frame within two frames
-    tops = [i for i in range(1, len(s) - 1) if near[i] and s[i] == s[max(0, i - SWING_APART):i + SWING_APART + 1].max()]
+    usual = float(np.median(s))                                                   # most of a clip is not swinging
+    tops = [i for i in range(1, len(s) - 1) if near[i] and s[i] > 1.3 * usual and s[i] == s[max(0, i - SWING_APART):i + SWING_APART + 1].max()]
     if not tops:
         return []
-    best = np.sort([s[i] for i in tops])[::-1][:5]                               # the clip's own fast swings
+    best = np.sort([s[i] for i in tops])[::-1][:3]                               # the clip's own fast swings
     bar = 0.5 * float(np.median(best))
     if fps_real:
         bar = max(bar, SWING_MIN)
