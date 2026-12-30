@@ -133,9 +133,10 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
                     ks = sorted(tr["boxes"], key=lambda k: abs(k - ff))[:3]
                     ls = [x for x in (who.look(frames[k], tr["boxes"][k]) for k in ks) if x is not None]
                     return np.mean(ls, 0) if ls else None
-                kq = who.choose(ref, [looks(c[1]) for c in cand])
+                ls = [looks(c[1]) for c in cand]; kq = who.choose(ref, ls)
                 if kq is None or gap(cand[kq][1]) > 150 * sc_px:
-                    raise RuntimeError("no player: this hit was not by the player you chose")
+                    seen = ", ".join(f"likeness {who.same(ref, l):.2f} at {gap(c[1]):.0f} px from the ball" for c, l in zip(cand, ls))
+                    raise RuntimeError("no player: this hit was not by the player you chose (people seen: " + (seen or "none") + ")")
                 with_r = [cand[kq]] + [c for c in with_r if c is not cand[kq]]; out["pick"] = "chosen player"
         if not with_r or gap(with_r[0][1]) > 150 * sc_px:      # nobody is near the ball: not a hit, skip the costly steps
             raise RuntimeError("no player near the ball")
