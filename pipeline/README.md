@@ -143,7 +143,8 @@ candidates cover 4 of 4 hits on three different ball tracks of it (two encodings
 `eval_hits.py` still takes one labels file and one or more `ball.npz` tracks. It now also prints recall, precision,
 and contact-frame error. `eval_labels.py` scores every file in `labels/`, reading matching output from
 `eval_runs/<name>/` (`ball.npz`, `shots.json`, `shots_from_picture.json`, `shot.npz`). Where a labels file has
-`paddle_angles`, it reports face-angle error in degrees. How to record and label clips: [`docs/labelling.md`](../docs/labelling.md).
+`paddle_angles`, it reports face-angle error in degrees, using `face_deg` on `shots.json` hits when that is present.
+How to record and label clips: [`docs/labelling.md`](../docs/labelling.md).
 
 ## Running it by hand
 

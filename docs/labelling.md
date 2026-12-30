@@ -58,7 +58,7 @@ For each labels file `pipeline/labels/<name>.json`, put the matching pipeline ou
 | File | Used for |
 | --- | --- |
 | `ball.npz` | Hit candidates, same as `eval_hits.py` |
-| `shots.json` | Confirmed hits, recall, precision, contact-frame error |
+| `shots.json` | Confirmed hits, recall, precision, contact-frame error, and `face_deg` when the pipeline wrote it |
 | `shots_from_picture.json` | Face angle at hits (`face_deg`) |
 | `shot.npz` | Face angle at still calibration frames |
 

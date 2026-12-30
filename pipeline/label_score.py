@@ -83,10 +83,11 @@ def paddle_from_labels(labels):
 
 def predicted_face_at(preds, frame, player=None, slack=2, fps=30):
     """preds: list of {frame, face_deg, player?} or a dict frame -> face_deg."""
-    if isinstance(preds, dict) and "shots" in preds:
+    if isinstance(preds, dict) and ("shots" in preds or "events" in preds):
         rows = []
-        for s in preds.get("shots") or []:
-            if "face_deg" not in s:
+        src = list(preds.get("shots") or []) + [e for e in (preds.get("events") or []) if e.get("event") == "hit" or e.get("kind") == "hit"]
+        for s in src:
+            if s.get("face_deg") is None:
                 continue
             fr = s.get("frame")
             if fr is None and s.get("time_s") is not None:

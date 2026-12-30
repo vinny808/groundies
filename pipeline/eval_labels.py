@@ -6,7 +6,7 @@
 Looks in pipeline/labels/*.json. For each file stem, looks for a matching folder:
 
   pipeline/eval_runs/<stem>/ball.npz                 hit candidates (same as eval_hits.py)
-  pipeline/eval_runs/<stem>/shots.json               confirmed hits from the pipeline
+  pipeline/eval_runs/<stem>/shots.json               confirmed hits, and face_deg when render.py wrote it
   pipeline/eval_runs/<stem>/shots_from_picture.json  face_deg at hits, from render.py
   pipeline/eval_runs/<stem>/shot.npz                 3D paddles; used for still paddle-angle frames
   pipeline/eval_runs/<stem>/clip.mp4                 optional; only needed if shot.npz is scored
@@ -117,8 +117,10 @@ def score_one(labels_path, run_dir):
             out["candidates_error"] = str(e)[:200]
 
     paddle_preds = None
+    if shots and any(e.get("face_deg") is not None for e in (shots.get("events") or []) if e.get("event") == "hit"):
+        paddle_preds = shots
     pic = _load(os.path.join(run_dir, "shots_from_picture.json"))
-    if pic:
+    if paddle_preds is None and pic:
         paddle_preds = pic
     shot = os.path.join(run_dir, "shot.npz")
     if os.path.exists(shot) and labels.get("paddle_angles"):

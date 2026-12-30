@@ -55,13 +55,14 @@ with tempfile.TemporaryDirectory() as d:
               open(os.path.join(labels_dir, "clip_a.json"), "w"))
     json.dump({"hits": [{"frame": 5}], "tolerance_frames": 2},
               open(os.path.join(labels_dir, "clip_b.json"), "w"))
-    json.dump({"events": [{"frame": 11, "event": "hit"}, {"frame": 90, "event": "hit"}]},
+    json.dump({"events": [{"frame": 11, "event": "hit"}, {"frame": 90, "event": "hit"},
+                          {"frame": 12, "event": "hit", "face_deg": 18}]},
               open(os.path.join(runs, "clip_a", "shots.json"), "w"))
     json.dump({"shots": [{"frame": 12, "face_deg": 18}]},
               open(os.path.join(runs, "clip_a", "shots_from_picture.json"), "w"))
     row_a = eval_labels.score_one(os.path.join(labels_dir, "clip_a.json"), os.path.join(runs, "clip_a"))
     assert row_a["confirmed_hits"]["recall"] == 0.5
-    assert row_a["confirmed_hits"]["precision"] == 0.5
+    assert row_a["confirmed_hits"]["precision"] == round(1 / 3, 4)
     assert row_a["confirmed_hits"]["contact_frame_error_mean"] == 1.0
     assert row_a["paddle"]["mean_abs_error_deg"] == 2.0
     row_b = eval_labels.score_one(os.path.join(labels_dir, "clip_b.json"), os.path.join(runs, "clip_b"))
@@ -69,5 +70,6 @@ with tempfile.TemporaryDirectory() as d:
     summary = eval_labels.summarise([row_a, row_b])
     assert summary["files"] == 2 and summary["scored"] == 1
     assert summary["mean_recall"] == 0.5
+    assert summary["mean_precision"] == round(1 / 3, 4)
 
 print("eval_labels.test.py ok")
