@@ -412,9 +412,9 @@ function table(d, m) {
     tr.appendChild(cell(hit ? (e.face_confidence === "good" || e.face_confidence === "likely" ? (e.face_word === "square" ? "square" : (e.face_confidence === "likely" ? "about " : "") + Math.abs(e.face_deg) + "° " + e.face_word) : e.face_confidence === "range" ? e.face_word + " " + Math.min(Math.abs(e.face_deg), Math.abs(e.face_other_reading_deg)) + "–" + Math.max(Math.abs(e.face_deg), Math.abs(e.face_other_reading_deg)) + "°" : e.face_confidence ? "not clear" : "") : "")).title = hit && e.face_why ? e.face_why : "";
     tr.appendChild(cell(e.hand_speed_mph != null && e.hand_speed_is_real ? Math.round(e.hand_speed_mph) + " mph" : ""));
     const tag = (lab, conf) => lab ? (lab + (conf === "low" ? " (low confidence)" : "")) : "";
-    const rough = s => (s == null ? "" : (e.wrist_forearm_rough ? "about " : "") + s);          // small hand in the picture: read as a direction
+    const rough = s => (!s ? "" : (/^\d/.test(s) ? "about " : "") + s);          // no angle here has been checked against a measured one: degrees are "about"
     tr.appendChild(cell(hit && e.knee_left_deg != null ? Math.round(e.knee_left_deg) + "\u00b0 / " + Math.round(e.knee_right_deg) + "\u00b0" : ""));
-    tr.appendChild(cell(hit ? (e.side_bend || "") : ""));
+    tr.appendChild(cell(hit ? rough(e.side_bend) : ""));
     tr.appendChild(cell(hit ? rough(e.wrist) : ""));
     tr.appendChild(cell(hit ? rough(e.forearm) : ""));
     tr.appendChild(cell(hit ? tag(e.feet_label, e.feet_confidence) : ""));
