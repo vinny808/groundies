@@ -67,17 +67,9 @@ def find_blender():
 
 
 def _prepare_draw_mesh(scene):
+    """Keep the study scene body. Colours already come from the video."""
     motion = scene["motion"]
-    verts = motion["verts"].copy()
-    keys = motion["keypoints"]
-    T = len(verts)
-    for i in range(T):
-        masks = classify_clothes(verts[i], keys[i])
-        verts[i] = flatten_face(verts[i], keys[i])
-        verts[i] = inflate_clothes(verts[i], scene["faces"], masks)
-        # Flatten again after inflate so the head stays faceless.
-        verts[i] = flatten_face(verts[i], keys[i])
-    motion["verts_draw"] = verts
+    motion["verts_draw"] = motion["verts"]
     return scene
 
 
@@ -93,7 +85,14 @@ def _write_scene_npz(scene, path, frames=None, W=W_OUT, H=H_OUT):
         Nw=m["Nw"].astype(np.float32),
         ball=m["ball"].astype(np.float32),
         W=np.int32(W), H=np.int32(H),
+        Mw=scene["Mw"].astype(np.float32),
     )
+    if scene.get("cols") is not None:
+        payload["cols"] = np.asarray(scene["cols"], np.float32)
+    if scene.get("cam_eye") is not None:
+        payload["cam_eye"] = np.asarray(scene["cam_eye"], np.float32)
+    if scene.get("centre") is not None:
+        payload["centre"] = np.asarray(scene["centre"], np.float32)
     if frames is not None:
         payload["frames"] = np.asarray(frames, np.int32)
     np.savez_compressed(path, **payload)
@@ -148,7 +147,9 @@ def _overlay_frames(scene, raw_dir, out_dir, cam, plan):
     n = len(keys)
     hand = scene.get("hand", "right")
     written = 0
-    from hd_overlay import draw_chrome, draw_joint_callout
+    from hd_overlay import chrome_layer, stamp_bgra, draw_joint_callout, apply_single
+    stamp = chrome_layer(plan)
+    png = [cv2.IMWRITE_PNG_COMPRESSION, 1]
     for i in range(n):
         src = os.path.join(raw_dir, f"f{i:04d}.png")
         if not os.path.exists(src):
@@ -162,9 +163,9 @@ def _overlay_frames(scene, raw_dir, out_dir, cam, plan):
         if uv is None:
             apply_single(img, plan, keys[i], cam, hand=hand, show_callout=True)
         else:
-            draw_chrome(img, plan)
+            stamp_bgra(img, stamp)
             draw_joint_callout(img, uv, plan.get("pill", "CONTACT"), active=True)
-        cv2.imwrite(os.path.join(out_dir, f"o{written:04d}.png"), img)
+        cv2.imwrite(os.path.join(out_dir, f"o{written:04d}.png"), img, png)
         written += 1
     return written
 

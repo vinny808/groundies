@@ -26,12 +26,32 @@ def _npz_path(folder):
     return None
 
 
-def world_from_feet(V):
-    """Same floor fit as teach_render: y up, floor near 0."""
+def world_from_feet(V, K=None):
+    """Floor from foot contacts, y up. A lunge puts a hand near the floor, so
+    the lowest mesh points alone can tilt the plane and make the player lean.
+
+    Foot contacts are the ankle keypoints, plus the lowest vertices near those
+    ankles. If that up disagrees with the body's own up (head over ankles) by
+    more than 25 degrees, the body up is used and the player is stood upright.
+    """
     P, T = V.shape[0], V.shape[1]
-    feet = np.concatenate([
-        np.stack([v[np.argsort(-v[:, 1])[:40]].mean(0) for v in V[p]]) for p in range(P)
-    ])
+    feet = []
+    if K is not None:
+        for p in range(P):
+            for i in range(T):
+                for ank in (13, 14):
+                    a = K[p, i, ank]
+                    d = np.linalg.norm(V[p, i] - a, axis=1)
+                    near = V[p, i][d < 0.12]
+                    if len(near):
+                        feet.append(near[np.argmax(near[:, 1])])  # camera y down: larger y is lower
+                    else:
+                        feet.append(a)
+        feet = np.asarray(feet, np.float32)
+    else:
+        feet = np.concatenate([
+            np.stack([v[np.argsort(-v[:, 1])[:40]].mean(0) for v in V[p]]) for p in range(P)
+        ])
     best = None
     for th in np.radians(np.arange(-60, 60.5, 1.0)):
         d = feet[:, 1] * np.cos(th) + feet[:, 2] * np.sin(th)
@@ -41,12 +61,28 @@ def world_from_feet(V):
             best = (e, th, c)
     _, th, c0 = best
     down = np.array([0, np.cos(th), np.sin(th)], np.float32)
+    if K is not None:
+        up_body = K[:, :, 0] - 0.5 * (K[:, :, 13] + K[:, :, 14])
+        up_body = up_body / np.maximum(np.linalg.norm(up_body, axis=-1, keepdims=True), 1e-9)
+        ub = np.median(up_body.reshape(-1, 3), axis=0)
+        ub = ub / (np.linalg.norm(ub) + 1e-9)
+        # Court was not found on this clip. Stand the player on the body's own
+        # up and put the foot contacts on the floor. A lunge that reaches a
+        # hand toward the floor otherwise tilts the plane and the figure leans.
+        down = (-ub).astype(np.float32)
+        c0 = float(np.median(feet @ down))
     right = np.array([1, 0, 0], np.float32)
     fwd = np.cross(right, down)
+    if np.linalg.norm(fwd) < 1e-6:
+        fwd = np.array([0, 0, 1], np.float32)
+    fwd = fwd / np.linalg.norm(fwd)
+    right = np.cross(down, fwd)
+    right = right / (np.linalg.norm(right) + 1e-9)
     Mw = np.stack([right, -down, fwd])
 
     def to_world(X):
-        return (X @ Mw.T) + np.array([0, c0, 0], np.float32)
+        Y = (X @ Mw.T) + np.array([0, c0, 0], np.float32)
+        return Y
 
     return to_world, Mw, float(c0)
 
@@ -72,7 +108,94 @@ def _hand_from_keys(K, p_unused=None):
     return rw, "right"
 
 
+def ensure_study_scene(folder, clip=None):
+    """Build the same scratch scene render.py leaves for the 3D study and own-angle viewer."""
+    import subprocess
+    clip = clip or os.path.join(folder, "clip.mp4")
+    scratch = os.path.join(folder, "hd_scene")
+    marker = os.path.join(scratch, "game_scene.npz")
+    if os.path.exists(marker) and os.path.exists(os.path.join(scratch, "gs_Vw.npy")):
+        return scratch
+    if not os.path.exists(clip):
+        raise FileNotFoundError(f"{folder}: HD reel needs clip.mp4 to build the study scene")
+    os.makedirs(scratch, exist_ok=True)
+    env = os.environ.copy()
+    env["GROUNDIES_TMP"] = scratch
+    r = subprocess.run(
+        [os.environ.get("GROUNDIES_PYTHON", "python3"), os.path.join(HERE, "render.py"),
+         folder, clip, os.path.join(scratch, "breakdown_hd.mp4"), "30"],
+        capture_output=True, text=True, env=env, cwd=folder)
+    if not os.path.exists(marker):
+        raise RuntimeError((r.stderr or r.stdout or "study scene was not written")[-2000:])
+    return scratch
+
+
+def _ball_from_scene(S):
+    """Lift the study scene's picture ball into the scene world, at the paddle hand's depth."""
+    T = S.T
+    out = np.full((T, 3), np.nan, np.float32)
+    if S.ball is None:
+        return out
+    for i in range(min(T, len(S.ball))):
+        if not np.isfinite(S.ball[i, 0]):
+            continue
+        hand_c = S.to_cam(S.hand[i])
+        z = float(hand_c[2]) if np.isfinite(hand_c[2]) and hand_c[2] > 0.2 else 4.0
+        x = (float(S.ball[i, 0]) - S.W / 2.0) * z / S.f
+        y = (float(S.ball[i, 1]) - S.H / 2.0) * z / S.f
+        cam_pt = np.array([x, y, z], float)
+        out[i] = (cam_pt @ S.M + S.cam_eye).astype(np.float32)
+    return out
+
+
 def load_hit(folder, clip=None, src_fps=30.0, slow=2.0):
+    """HD motion comes from the study / own-angle scene, not a second body fit."""
+    import study
+    clip = clip or os.path.join(folder, "clip.mp4")
+    scratch = None
+    for cand in (os.path.join(folder, "hd_scene"), folder, os.environ.get("GROUNDIES_TMP", "")):
+        if cand and os.path.exists(os.path.join(cand, "game_scene.npz")):
+            scratch = cand
+            break
+    if scratch is None:
+        scratch = ensure_study_scene(folder, clip)
+    try:
+        S = study.Scene(scratch)
+    except SystemExit as e:
+        raise RuntimeError(str(e)) from e
+    T = S.T
+    verts = np.stack([np.asarray(S.body(i), np.float32) for i in range(T)])
+    if S.Kw is not None:
+        keys = np.asarray(S.Kw, np.float32)
+    else:
+        keys = np.zeros((T, 70, 3), np.float32)
+    Gw = np.asarray(S.G, np.float32)
+    Aw = np.asarray(S.A, np.float32)
+    Nw = np.asarray(S.N, np.float32)
+    ball_w = _ball_from_scene(S)
+    contact = int(S.fh)
+    cols = np.asarray(S.cols, np.float32)
+    if cols.max() > 1.5:
+        cols = cols / 255.0
+    # skin() stores BGR from OpenCV frames.
+    cols = cols[:, ::-1].copy()
+    hit = _hit_row(folder)
+    motion = prepare_motion(
+        verts, keys,
+        dict(Gw=Gw, Aw=Aw, Nw=Nw, measured=np.asarray(S.measured, bool), hand=np.asarray(S.hand, np.float32)),
+        ball_w, contact, src_fps, slow=slow,
+    )
+    return dict(
+        folder=folder, faces=np.asarray(S.faces, np.int32), T=T, src_fps=src_fps, contact=contact,
+        hitter=int(S.p), hand="right" if S.hand_side > 0 else "left", hit=hit,
+        two_handed=bool(S.two_handed), W=S.W, H=S.H, f=S.f, motion=motion,
+        Mw=np.eye(3, dtype=np.float32), verts_src=verts, keypoints_src=keys,
+        cols=cols.astype(np.float32), cam_eye=np.asarray(S.cam_eye, np.float32),
+        centre=np.asarray(S.centre, np.float32), scene_dir=scratch,
+    )
+
+
+def load_hit_legacy(folder, clip=None, src_fps=30.0, slow=2.0):
     npz = _npz_path(folder)
     if not npz:
         raise FileNotFoundError(f"{folder}: no shot.npz")
@@ -90,7 +213,7 @@ def load_hit(folder, clip=None, src_fps=30.0, slow=2.0):
         shp = tuple(int(v) for v in Z["mshape"])
         masks = np.ascontiguousarray(np.unpackbits(Z["masks"], axis=-1)[..., :shp[3]]).view(bool)
 
-    to_world, Mw, _ = world_from_feet(V)
+    to_world, Mw, _ = world_from_feet(V, K)
     Vw = to_world(V)
     Kw = to_world(K)
 
@@ -116,13 +239,11 @@ def load_hit(folder, clip=None, src_fps=30.0, slow=2.0):
         except Exception:
             pad = None
     if pad is None:
-        G = hand_cam.copy()
-        A = np.zeros_like(G)
-        N = np.zeros_like(G)
-        for i in range(T):
-            A[i] = np.array([0.05, -0.2, 1.0], np.float32)
-            N[i] = np.array([0.1, 1.0, 0.0], np.float32)
-        measured = np.zeros(T, bool)
+        pad = SL.hand_paddle(K[hitter], hand_side)
+        G = pad["G"].astype(np.float32)
+        A = pad["A"].astype(np.float32)
+        N = pad["N"].astype(np.float32)
+        measured = pad["measured"].astype(bool)
     else:
         G = pad["G"].astype(np.float32)
         A = pad["A"].astype(np.float32)
@@ -224,7 +345,7 @@ def classify_clothes(V_world, K_world):
     knee = 0.5 * (K[11, 1] + K[12, 1])
     ank = 0.5 * (K[13, 1] + K[14, 1])
     head_y = K[0, 1]
-    head = (y > (sh + head_y) * 0.5) | (np.linalg.norm(V - K[0], axis=1) < 0.15)
+    head = (y > (sh + head_y) * 0.5) | (np.linalg.norm(V - K[0], axis=1) < 0.12)
     hand = np.zeros(len(V), bool)
     if len(K) > 62:
         hand = (np.linalg.norm(V - K[41], axis=1) < 0.09) | (np.linalg.norm(V - K[62], axis=1) < 0.09)
@@ -271,7 +392,7 @@ def flatten_face(V, K):
     return V
 
 
-def inflate_clothes(V, faces, masks, amount=0.012):
+def inflate_clothes(V, faces, masks, amount=0.016):
     """Push shirt, shorts and shoes out along the vertex normal so they read as garments."""
     V = np.asarray(V, np.float32).copy()
     N = np.zeros_like(V)

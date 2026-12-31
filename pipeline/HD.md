@@ -1,8 +1,8 @@
 # HD content reel
 
-`hd_render.py` draws one Modal hit as a 1080×1920, 60 fps studio reel: a matte white mannequin from the SAM 3D Body mesh already in `shot.npz`, a dark pickleball paddle (16.0 × 7.5 in, 5.0 in handle, edge guard), a yellow-green perforated ball, a deep blue court, and the callout style of a teaching reel (kicker, title, joint ring, leader, pill).
+`hd_render.py` draws one Modal hit as a 1080×1920, 60 fps studio reel. The body, colours, paddle, ball and camera side come from the same scene the 3D study and the own-angle viewer use (`game_scene.npz` from `render.py`). The HD path only changes the look: dark studio, blue court, studio lights, Cycles on the GPU, no motion blur, and the callout style.
 
-It does not find hits and it does not refit the body. The clothing is a shader and a small inflate on the measured mesh; the pose is the measured pose. Motion blur is off.
+It does not find hits and it does not refit the body. Motion blur is off.
 
 ```
 python pipeline/hd_render.py <clip folder> [clip.mp4] [hd.mp4]

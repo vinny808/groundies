@@ -89,6 +89,40 @@ def fit_paddle(K,masks,f,W,H,mscale=2.0,pins=None):
         m=masks[i].astype(bool); u=int((pm.astype(bool)|m).sum()); iou[i]=float((pm.astype(bool)&m).sum())/u if u else 0.0
         ok[i]=(not obs[i]['clamped']) and obs[i]['gap']<=GAP_MAX*obs[i]['La'] and iou[i]>=IOU_MIN
     return dict(A=A,N=N,G=G,obs=obs,dom=dom,vh=vh,nhand=NH,iou=iou,ok=ok,phi_deg=float(np.degrees(phi)),measured=np.array([o is not None for o in obs]))
+
+
+def hand_paddle(K, hand=None):
+    """Paddle pose from the hand and forearm when the outline was never tracked.
+
+    Grip sits in the paddle hand. The shaft follows the forearm, continuing past
+    the wrist. The face is square to that shaft. Nothing here invents a swing
+    pose: every frame is the measured arm.
+    """
+    K = np.asarray(K, np.float32)
+    T = len(K)
+    if hand is None:
+        rw = np.linalg.norm(np.diff(K[:, 41], axis=0), axis=1).sum()
+        lw = np.linalg.norm(np.diff(K[:, 62], axis=0), axis=1).sum()
+        hand = "left" if lw > rw * 1.15 else "right"
+    h = HANDS[hand]
+    elbow = 8 if hand == "right" else 7
+    G = K[:, h["fingers"]].mean(1).astype(np.float32)
+    A = unit(K[:, h["wr"]] - K[:, elbow]).astype(np.float32)
+    # Face normal: across the palm, square to the shaft.
+    palm = K[:, h["idx"]] - K[:, h["pky"]]
+    N = unit(np.cross(A, palm)).astype(np.float32)
+    for i in range(T):
+        if np.linalg.norm(A[i]) < 1e-5:
+            A[i] = np.array([0.0, 0.0, 1.0], np.float32)
+        n = N[i] - A[i] * float(np.dot(N[i], A[i]))
+        if np.linalg.norm(n) < 1e-5:
+            n = np.array([0.0, 1.0, 0.0], np.float32)
+            n = n - A[i] * float(np.dot(n, A[i]))
+        N[i] = unit(n)
+    measured = np.zeros(T, bool)
+    return dict(A=A, N=N, G=G, obs=[None] * T, dom=hand, measured=measured,
+                ok=measured.copy(), iou=np.zeros(T, np.float32), phi_deg=0.0,
+                vh=hand_velocity(K, hand), nhand=N.copy())
 IOU_MIN=0.5        # the fitted paddle must cover at least this share of the outline (overlap over union) for the outline to count as the paddle
 GAP_MAX=0.5        # and the outline must start within this many outline-lengths of the paddle hand
 HAND_MIN=1.5       # metres a second: below this the hand's direction is noise

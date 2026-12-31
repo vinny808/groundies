@@ -76,7 +76,9 @@ WEB_STAYS_S = 300             # seconds the web machine stays up after its last 
 GPU_TYPES = [g for g in os.environ.get("GROUNDIES_GPU", "").split(",") if g] or ["A10G", "L4", "L40S"]
 # HD reel: Cycles OptiX/CUDA on L4. T4 can run Cycles CUDA; Eevee on T4 is not relied on
 # because Modal GPU containers often lack an EGL graphics context. Not measured on Modal yet.
-HD_GPU_TYPES = [g for g in os.environ.get("GROUNDIES_HD_GPU_TYPE", "").split(",") if g] or ["L4", "T4"]
+# L4 first. Staging picked a T4 because L4 was not free and T4 was the only fallback.
+# A10G sits ahead of T4: Cycles on T4 made a 165-frame hit take most of 12 minutes.
+HD_GPU_TYPES = [g for g in os.environ.get("GROUNDIES_HD_GPU_TYPE", "").split(",") if g] or ["L4", "A10G", "T4"]
 HD_HITS_MAX = 4               # content reels per job, to keep the extra GPU bill bounded
 FRAMES_PER_GPU = 300          # frames of work (about a GPU-second each) before another GPU is worth starting: see _extra_gpus
 EXTRA_GPUS = 5                # whole-video mode: hits are analysed on this many more GPUs at once, on top of the first
@@ -188,14 +190,20 @@ def _hd_url():
 
 def _call(url, method="POST", timeout=170):
     """Call one of this app's own web functions, the way the page does. Returns its JSON answer, or None."""
-    import json, urllib.request
+    import json, urllib.request, urllib.error
     try:
         q = urllib.request.Request(url, method=method, headers={"X-Access-Code": os.environ.get("ACCESS_CODE", "").strip()},
                                    data=b"" if method == "POST" else None)
         with urllib.request.urlopen(q, timeout=timeout) as f:
             return json.loads(f.read())
-    except Exception:
-        return None
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode("utf-8", "replace")[:800]
+        except Exception:
+            body = ""
+        return {"state": "error", "detail": f"HTTP {e.code}: {body or e.reason}"}
+    except Exception as e:
+        return {"state": "error", "detail": f"{type(e).__name__}: {e}"[:800]}
 
 
 def _hand_on(job, url, waiting):
@@ -688,6 +696,8 @@ def web():
                     sj = json.load(open(f"{d}/{w['dir']}/shots.json"))
                     if any(e["event"] == "hit" for e in sj.get("events", [])) or os.path.exists(f"{d}/{w['dir']}/shot.npz"):
                         if not any(e["event"] == "hit" for e in sj.get("events", [])):
+                            # Plan found a candidate, shots.py did not confirm it: still draw the swing.
+                            open(f"{d}/{w['dir']}/unconfirmed", "w").write("1")
                             import hits_first as HFu
                             HFu.add_swing_events(f"{d}/{w['dir']}")
                         hit_wins.append(w)
@@ -700,8 +710,10 @@ def web():
                 wd = f"{d}/{w['dir']}"
                 if not os.path.exists(f"{wd}/breakdown.mp4"):
                     scratch = f"/tmp/draw_{job}_{w['dir']}"    # the renderer's scratch files, kept apart from the other renders
-                    subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]),
+                    rr = subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]),
                                    capture_output=True, text=True, env=dict(env, GROUNDIES_TMP=scratch), cwd="/tmp")
+                    if not os.path.exists(f"{wd}/breakdown.mp4"):
+                        open(f"{wd}/render_error.txt", "w").write(((rr.stderr or "") + (rr.stdout or ""))[-2000:])
                     if os.path.exists(f"{scratch}/game_scene.npz") and not os.path.exists(f"{wd}/study.mp4"):
                         # The same hit again as a 3D study from ten camera views, from what the renderer just worked out.
                         # An extra: whatever goes wrong here (too slow, no hit in the scene, a crash) must not cost the
@@ -880,10 +892,13 @@ def web():
             try:
                 data.reload()
                 if result and result.get("state") == "ok":
-                    json.dump(dict(state="ok", finished=time.time(), **{k: result.get(k) for k in ("hits", "seconds")}),
+                    json.dump(dict(state="ok", finished=time.time(), **{k: result.get(k) for k in ("hits", "seconds", "gpu")}),
                               open(status_path, "w"))
                 else:
-                    json.dump(dict(state="error", finished=time.time(), detail=result), open(status_path, "w"))
+                    detail = None
+                    if isinstance(result, dict):
+                        detail = result.get("detail") or result
+                    json.dump(dict(state="error", finished=time.time(), detail=detail), open(status_path, "w"))
                 data.commit()
             except Exception:
                 pass
@@ -1195,6 +1210,22 @@ def hd():
         timing = []
         errors = []
         t0 = time.time()
+        try:
+            return _hd_render_job(d, folders, env)
+        except Exception:
+            import traceback
+            err = traceback.format_exc()[-2000:]
+            json.dump(dict(state="error", finished=time.time(), detail=err),
+                      open(os.path.join(d, "hd_status.json"), "w"))
+            data.commit()
+            return {"state": "error", "detail": err}
+
+    def _hd_render_job(d, folders, env):
+        import json, os, subprocess, sys, time
+        parts = []
+        timing = []
+        errors = []
+        t0 = time.time()
         gpu_name = ""
         try:
             gpu_name = subprocess.check_output(
@@ -1238,9 +1269,10 @@ def hd():
                        t4_note="T4 can run Cycles CUDA. Eevee on T4 is not relied on: Modal GPU containers often lack EGL graphics.")
         json.dump(payload, open(os.path.join(d, "hd_timing.json"), "w"), indent=1)
         state = "ok" if parts else "error"
-        json.dump(dict(state=state, finished=time.time(), hits=len(parts), seconds=seconds, gpu=gpu_name),
+        detail = None if parts else (errors or "HD render wrote no reel")
+        json.dump(dict(state=state, finished=time.time(), hits=len(parts), seconds=seconds, gpu=gpu_name, detail=detail),
                   open(os.path.join(d, "hd_status.json"), "w"))
         data.commit()
-        return {"state": state, "hits": len(parts), "seconds": seconds, "gpu": gpu_name}
+        return {"state": state, "hits": len(parts), "seconds": seconds, "gpu": gpu_name, "detail": detail}
 
     return api

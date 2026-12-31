@@ -110,8 +110,52 @@ def _draw_round_rect(draw, box, r, fill):
     draw.rounded_rectangle(box, radius=r, fill=fill)
 
 
+def chrome_layer(plan, W=W_OUT, H=H_OUT):
+    """Kicker, title and HALF SPEED as a BGRA stamp, drawn once per reel."""
+    Image, ImageDraw, ImageFont = _pil()
+    font = _font_path()
+    pil = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(pil)
+    cx = W // 2
+    if font:
+        kicker_f = ImageFont.truetype(font, 34)
+        title_f = ImageFont.truetype(font, 78)
+        note_f = ImageFont.truetype(font, 28)
+    else:
+        kicker_f = title_f = note_f = ImageFont.load_default()
+    kicker = plan.get("kicker", "")
+    title = plan.get("title", "")
+    if kicker:
+        bb = draw.textbbox((0, 0), kicker, font=kicker_f)
+        tw = bb[2] - bb[0]
+        draw.text((cx - tw / 2, 48), kicker, font=kicker_f, fill=(*LIME_RGB, 255))
+    if title:
+        bb = draw.textbbox((0, 0), title, font=title_f)
+        tw = bb[2] - bb[0]
+        draw.text((cx - tw / 2, 92), title, font=title_f, fill=(247, 248, 251, 255))
+    if plan.get("half_speed"):
+        note = "HALF SPEED"
+        bb = draw.textbbox((0, 0), note, font=note_f)
+        tw = bb[2] - bb[0]
+        draw.text((cx - tw / 2, H - 64), note, font=note_f, fill=(196, 255, 80, 255))
+    rgba = np.array(pil)
+    bgra = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)
+    return bgra
+
+
+def stamp_bgra(img, layer):
+    """Alpha-composite a BGRA stamp onto a BGR frame, in place."""
+    if layer is None:
+        return img
+    a = layer[:, :, 3:4].astype(np.float32) / 255.0
+    img[:] = (layer[:, :, :3].astype(np.float32) * a + img.astype(np.float32) * (1.0 - a)).astype(np.uint8)
+    return img
+
+
 def draw_chrome(img, plan, panel=None):
     """Kicker + title at the top. panel is (x0, x1) for a side-by-side half."""
+    if panel is None and img.shape[0] == H_OUT and img.shape[1] == W_OUT:
+        return stamp_bgra(img, chrome_layer(plan, img.shape[1], img.shape[0]))
     Image, ImageDraw, ImageFont = _pil()
     font = _font_path()
     pil = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
@@ -180,27 +224,26 @@ def draw_joint_callout(img, uv, pill, active=True):
     pill_x = int(np.clip(x, 90, w - 90))
     cv2.line(img, (x, y + 52), (x, pill_y - 22), color, 2, cv2.LINE_AA)
 
-    Image, ImageDraw, ImageFont = _pil()
-    font = _font_path()
-    pil = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
-    draw = ImageDraw.Draw(pil)
-    face = ImageFont.truetype(font, 30) if font else ImageFont.load_default()
-    label = pill
-    bb = draw.textbbox((0, 0), label, font=face)
-    tw, th = bb[2] - bb[0], bb[3] - bb[1]
-    pad_x, pad_y = 16, 8
+    label = str(pill)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale, thick = 0.72, 2
+    (tw, th), _ = cv2.getTextSize(label, font, scale, thick)
+    pad_x, pad_y = 16, 10
     check_w = 22 if active else 0
-    box = [pill_x - (tw + check_w) / 2 - pad_x, pill_y - th / 2 - pad_y,
-           pill_x + (tw + check_w) / 2 + pad_x, pill_y + th / 2 + pad_y]
-    fill = LIME_RGB if active else (236, 238, 240)
-    _draw_round_rect(draw, box, 18, fill)
-    tx = pill_x - (tw + check_w) / 2
+    x0 = int(pill_x - (tw + check_w) / 2 - pad_x)
+    x1 = int(pill_x + (tw + check_w) / 2 + pad_x)
+    y0 = int(pill_y - th / 2 - pad_y)
+    y1 = int(pill_y + th / 2 + pad_y)
+    fill = (80, 255, 196) if active else (240, 238, 236)
+    cv2.rectangle(img, (x0 + 12, y0), (x1 - 12, y1), fill, -1, cv2.LINE_AA)
+    cv2.circle(img, (x0 + 12, (y0 + y1) // 2), (y1 - y0) // 2, fill, -1, cv2.LINE_AA)
+    cv2.circle(img, (x1 - 12, (y0 + y1) // 2), (y1 - y0) // 2, fill, -1, cv2.LINE_AA)
+    tx = int(pill_x - (tw + check_w) / 2)
     if active:
-        cx0, cy0 = tx + 2, pill_y
-        draw.line([(cx0, cy0), (cx0 + 5, cy0 + 6), (cx0 + 14, cy0 - 6)], fill=(18, 20, 22), width=3)
+        cv2.line(img, (tx, pill_y), (tx + 5, pill_y + 6), (18, 20, 22), 2, cv2.LINE_AA)
+        cv2.line(img, (tx + 5, pill_y + 6), (tx + 14, pill_y - 6), (18, 20, 22), 2, cv2.LINE_AA)
         tx += check_w
-    draw.text((tx, pill_y - th / 2 - 2), label, font=face, fill=(18, 20, 22))
-    img[:] = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+    cv2.putText(img, label, (tx, pill_y + th // 2), font, scale, (18, 20, 22), thick, cv2.LINE_AA)
     return img
 
 

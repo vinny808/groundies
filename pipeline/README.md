@@ -1,6 +1,6 @@
 # Groundies GPU pipeline
 
-**Version 0.16.1** · Last updated 2026-12-31 (set in `version.py`, shown on the breakdown video and in `shots.json`)
+**Version 0.16.2** · Last updated 2026-12-31 (set in `version.py`, shown on the breakdown video and in `shots.json`)
 
 This folder is the rented-GPU route: it takes a short video of a pickleball point and produces 3D bodies,
 3D paddles, the ball's path, each hit and bounce, and a shot table with ball speed. It is separate from the
@@ -398,9 +398,9 @@ is out of sequence. `footwork.py` finds READY, BOUNCE, paddle-back time against 
 The page can compare two hits, lined up at contact, with the angle differences listed. Compare uses the saved
 scenes, so it costs no extra GPU.
 
-## HD content reel (0.16.0; look, GPU path and trigger reviewed in 0.16.1)
+## HD content reel (0.16.0; reviewed in 0.16.1; driven by the study scene in 0.16.2)
 
-An optional studio reel for hits the owner wants to post. See `HD.md`. It reads the SAM 3D Body mesh already saved for the hit, smooths jitter without moving the contact frame, interpolates to 60 fps at half speed (labelled on the picture), and draws a matte white mannequin, a 16 × 7.5 in paddle and a perforated ball in Blender. It is off by default. The page checkbox, or **Make HD content reel** after a job, starts a separate L4 function. On Modal the default engine is Cycles with OptiX or CUDA, because Eevee needs an EGL context that Modal GPU containers often do not expose. T4 can run Cycles CUDA; T4 Eevee is not relied on. Failures stay in `hd_error.txt` and do not change the breakdown. Not yet run on Modal: render seconds per hit still need a staging job.
+An optional studio reel for hits the owner wants to post. See `HD.md`. It draws the same scene the 3D study and the own-angle viewer use: the levelled body, the video colours, the fitted paddle and the ball path. The HD pass only changes the look. It is off by default. A finished job with no confirmed hit still gets a breakdown, labelled unconfirmed. The HD GPU asks for an L4, then an A10G, then a T4. Staging fell back to a T4 because no L4 was free. Failures are written to `hd_status.json` with the error text.
 
 Trigger a finished job (web URL, access code in `X-Access-Code`):
 

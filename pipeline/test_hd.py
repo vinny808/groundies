@@ -110,7 +110,7 @@ class Fixture(unittest.TestCase):
             hd_fixture.write_shot_npz(d, clip)
             json.dump(dict(events=[dict(event="hit", frame=clip["contact"], wing="forehand")]),
                       open(os.path.join(d, "shots.json"), "w"))
-            scene = hd_scene.load_hit(d, src_fps=30)
+            scene = hd_scene.load_hit_legacy(d, src_fps=30)
             self.assertEqual(scene["contact"], clip["contact"])
             self.assertGreater(len(scene["motion"]["verts"]), 17)
             # Contact pose in the 60 fps reel matches the smoothed source contact, which is the measurement.
@@ -148,7 +148,7 @@ class Fixture(unittest.TestCase):
 
 class Version(unittest.TestCase):
     def test_version_is_0161(self):
-        self.assertEqual(VERSION, "0.16.1")
+        self.assertEqual(VERSION, "0.16.2")
 
 
 if __name__ == "__main__":

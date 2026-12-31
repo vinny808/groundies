@@ -5,6 +5,36 @@ Finds the players, fits a 3D body to each in every frame, outlines each paddle, 
 _M = {}   # models stay loaded between calls in the same container
 
 
+def wrist_seed_mask(k2, H, W):
+    """A small paddle-shaped mask past the faster-looking wrist, along the forearm.
+
+    Used only when the racket detector never seeds SAM 2. The mask sits beyond
+    the hand, not on the shoe: the forearm direction decides which way it grows.
+    k2: 70 x 2 picture keypoints.
+    """
+    import numpy as np
+    import cv2
+    k2 = np.asarray(k2, float)
+    # Prefer the wrist farther from the body centre (the reaching hand).
+    mid = 0.5 * (k2[5] + k2[6])
+    wr, elb = (41, 8) if np.linalg.norm(k2[41] - mid) >= np.linalg.norm(k2[62] - mid) else (62, 7)
+    if not (np.isfinite(k2[wr]).all() and np.isfinite(k2[elb]).all()):
+        return None
+    d = k2[wr] - k2[elb]
+    n = np.linalg.norm(d)
+    if n < 4:
+        return None
+    d = d / n
+    centre = k2[wr] + d * 28.0
+    mask = np.zeros((H, W), np.uint8)
+    axes = (max(10, int(0.018 * W)), max(18, int(0.045 * H)))
+    ang = float(np.degrees(np.arctan2(d[1], d[0])))
+    cv2.ellipse(mask, (int(round(centre[0])), int(round(centre[1]))), axes, ang, 0, 360, 1, -1)
+    if mask.sum() < 20:
+        return None
+    return mask.astype(bool)
+
+
 def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pick=None, anyone=False, scout=False):
     """focus=(frame, x, y): keep the players nearest that picture point at that frame (the hitter first).
     pick=dict(img, x, y): the user tapped a player at (x, y), as shares of the width and height, on the still at img.
@@ -218,13 +248,25 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
         for i, rs in enumerate(rackets):
             for b, s, m in rs:
                 ys, xs = np.where(m)
-                if len(xs) < 100 * sc_px or s < 0.75:
+                # Detector already kept rackets above 0.50. The old 0.75 cut
+                # dropped a motion-blurred paddle held low in a lunge.
+                if len(xs) < 40 * sc_px or s < 0.50:
                     continue
                 d = [min(np.hypot(xs - K2[p, i, w, 0], ys - K2[p, i, w, 1]).min() for w in (41, 62)) for p in range(P)]
                 p = int(np.argmin(d)); d2 = sorted(d)
-                if d[p] < 30 * sc_px and (len(d2) < 2 or d2[1] > 1.5 * d2[0] + 5) and (i not in seeds[p] or s > seeds[p][i][0]):
+                near = 30 * sc_px if s >= 0.75 else 55 * sc_px
+                if d[p] < near and (len(d2) < 2 or d2[1] > 1.5 * d2[0] + 5) and (i not in seeds[p] or s > seeds[p][i][0]):
                     seeds[p][i] = (s, m)
+        used_wrist_seed = False
+        if not any(seeds[p] for p in range(P)):
+            for p in range(P):
+                for i in range(0, T, max(1, T // 8)):
+                    m = wrist_seed_mask(K2[p, i], H, W)
+                    if m is not None:
+                        seeds[p][i] = (0.5, m)
+                        used_wrist_seed = True
         out["paddle_seed_frames"] = [len(s) for s in seeds]
+        out["paddle_seed_wrist_fallback"] = used_wrist_seed
         os.makedirs("/tmp/v", exist_ok=True)
         for fn_ in os.listdir("/tmp/v"):
             os.remove(f"/tmp/v/{fn_}")

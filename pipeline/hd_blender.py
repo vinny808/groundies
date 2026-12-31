@@ -301,7 +301,7 @@ def pick_engine(scene):
         try:
             scene.render.engine = name
             if name == "CYCLES":
-                samples = int(os.environ.get("GROUNDIES_HD_SAMPLES", "24" if gpu else "12"))
+                samples = int(os.environ.get("GROUNDIES_HD_SAMPLES", "16" if gpu else "12"))
                 scene.cycles.samples = samples
                 scene.cycles.use_denoising = True
                 if hasattr(scene.cycles, "use_adaptive_sampling"):
@@ -348,7 +348,7 @@ def pick_engine(scene):
     return "CYCLES", info
 
 
-def camera_from_body(verts0, keys0, verts_all=None, extra=None):
+def camera_from_body(verts0, keys0, verts_all=None, extra=None, look_from=None):
     chunks = [verts0]
     if verts_all is not None:
         chunks.append(verts_all.reshape(-1, 3))
@@ -369,19 +369,30 @@ def camera_from_body(verts0, keys0, verts_all=None, extra=None):
     if np.linalg.norm(across) < 1e-4:
         across = np.array([1, 0, 0], np.float32)
     across = across / np.linalg.norm(across)
-    nose = keys0[0] - sh
-    fwd = nose.copy(); fwd[1] = 0
-    if np.linalg.norm(fwd) < 0.03:
-        fwd = np.cross(across, np.array([0, 1, 0], np.float32))
+    # Real camera looks along camera +z. After the floor transform that
+    # direction is Mw's third row. Sit the HD camera on that same side, so
+    # the reel matches the video rather than looking at the player's face.
+    if look_from is not None:
+        fwd = np.asarray(look_from, np.float32)
         fwd[1] = 0
-        if fwd[2] > 0:
-            fwd = -fwd
-    fwd = fwd / np.linalg.norm(fwd)
+        if np.linalg.norm(fwd) < 1e-4:
+            fwd = np.array([0, 0, -1], np.float32)
+        fwd = fwd / np.linalg.norm(fwd)
+    else:
+        nose = keys0[0] - sh
+        fwd = nose.copy(); fwd[1] = 0
+        if np.linalg.norm(fwd) < 0.03:
+            fwd = np.cross(across, np.array([0, 1, 0], np.float32))
+            fwd[1] = 0
+        fwd = fwd / np.linalg.norm(fwd)
+        fwd = -fwd  # default to the filming side, opposite the chest
     side = np.cross(np.array([0, 1, 0], np.float32), fwd)
     side = side / (np.linalg.norm(side) + 1e-9)
-    target = np.array([centre[0], lo[1] + height * 0.50, centre[2]], np.float32)
-    dist = max(2.25, height * 1.78)
-    eye = target + fwd * dist + side * dist * 0.44 + np.array([0, -0.06, 0], np.float32)
+    target = np.array([centre[0], lo[1] + height * 0.48, centre[2]], np.float32)
+    # Close enough that the player fills the portrait frame. The camera follows
+    # the body each frame, still on the real camera's side.
+    dist = max(2.6, height * 2.05)
+    eye = target + fwd * dist + side * dist * 0.28 + np.array([0, 0.06, 0], np.float32)
     eye[1] = max(float(eye[1]), float(lo[1] + 0.55))
     return eye.astype(np.float32), target.astype(np.float32)
 
@@ -429,11 +440,11 @@ def classify_and_paint(obj, Vw, Kw):
         ids = list(poly.vertices)
         if np.mean(head[ids]) > 0.5:
             poly.material_index = 0
-        elif np.mean(shirt[ids]) > 0.45:
+        elif np.mean(shirt[ids]) > 0.35:
             poly.material_index = 1
-        elif np.mean(shorts[ids]) > 0.45:
+        elif np.mean(shorts[ids]) > 0.30:
             poly.material_index = 2
-        elif np.mean(shoes[ids]) > 0.4:
+        elif np.mean(shoes[ids]) > 0.30:
             poly.material_index = 3
         else:
             poly.material_index = 0
@@ -458,18 +469,28 @@ def main():
     scene = bpy.context.scene
     setup_world(scene)
 
-    skin = mat("skin", (0.90, 0.89, 0.86), rough=0.62, spec=0.10)
-    shirt_m = mat("shirt", (0.97, 0.97, 0.96), rough=0.78, spec=0.04)
-    shorts_m = mat("shorts", (0.84, 0.85, 0.87), rough=0.74, spec=0.04)
-    shoe_m = mat("shoe", (0.95, 0.95, 0.94), rough=0.42, spec=0.18)
+    body_mat = mat("body", (0.7, 0.7, 0.7), rough=0.72, spec=0.08)
+    if "cols" in Z.files:
+        cols = np.asarray(Z["cols"], np.float32)
+        nt = body_mat.node_tree
+        bsdf = nt.nodes.get("Principled BSDF")
+        attr = nt.nodes.new("ShaderNodeVertexColor")
+        attr.layer_name = "Color"
+        nt.links.new(attr.outputs["Color"], bsdf.inputs["Base Color"])
+        bsdf.inputs["Roughness"].default_value = 0.74
+    else:
+        cols = None
 
     v0 = to_bl(verts[frames[0]])
     feet = v0[v0[:, 2] < np.percentile(v0[:, 2], 8)]
     centre_bl = feet.mean(0) if len(feet) else v0.mean(0)
     setup_court(centre_bl)
-    body = mesh_object("body", v0, faces, skin)
-    for m in (shirt_m, shorts_m, shoe_m):
-        body.data.materials.append(m)
+    body = mesh_object("body", v0, faces, body_mat)
+    if cols is not None and len(cols) == len(v0):
+        attr = body.data.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="POINT")
+        rgba = np.ones((len(cols), 4), np.float32)
+        rgba[:, :3] = np.clip(cols, 0, 1)
+        attr.data.foreach_set("color", rgba.reshape(-1))
 
     pv, pf = paddle_mesh()
     paddle = mesh_object("paddle", pv, pf, mat("paddle", PADDLE_FACE, rough=0.48, spec=0.12))
@@ -494,8 +515,15 @@ def main():
         if np.isfinite(ball[i, 0]):
             extra.append(ball[i])
     extra = np.asarray(extra, np.float32) if extra else None
+    look_from = None
+    if "cam_eye" in Z.files and "centre" in Z.files:
+        # Same side as the real camera in the study scene.
+        look_from = np.asarray(Z["cam_eye"], np.float32) - np.asarray(Z["centre"], np.float32)
+    elif "Mw" in Z.files:
+        Mw = np.asarray(Z["Mw"], np.float32)
+        look_from = -(np.array([0.0, 0.0, 1.0], np.float32) @ Mw.T)
     eye_w, target_w = camera_from_body(verts[frames[0]], keys[frames[0]],
-                                       verts_all=verts[frames], extra=extra)
+                                       verts_all=verts[frames], extra=extra, look_from=look_from)
     eye_b, target_b = to_bl(eye_w), to_bl(target_w)
     bpy.ops.object.camera_add(location=tuple(eye_b))
     cam = bpy.context.object
@@ -505,7 +533,7 @@ def main():
     look_at(cam, tuple(target_b))
 
     # Soft studio: large key, weaker fill, rim. Court stays deep blue.
-    key = add_light("key", tuple(to_bl(eye_w + np.array([-1.1, 2.0, 0.2]))), 380, 1.6, (1.0, 0.98, 0.95))
+    key = add_light("key", tuple(to_bl(eye_w + np.array([-1.1, 2.0, 0.2]))), 260, 1.8, (1.0, 0.98, 0.95))
     fill = add_light("fill", tuple(to_bl(eye_w + np.array([1.3, 0.5, -0.1]))), 70, 3.2, (0.82, 0.88, 1.0))
     rim = add_light("rim", tuple(to_bl(target_w + np.array([0.15, 1.6, -1.5]))), 140, 1.4, (1.0, 1.0, 1.0))
     look_at(key, tuple(target_b))
@@ -520,7 +548,8 @@ def main():
     scene.render.use_motion_blur = False
     engine, einfo = pick_engine(scene)
 
-    classify_and_paint(body, verts[frames[0]], keys[frames[0]])
+    if cols is None:
+        classify_and_paint(body, verts[frames[0]], keys[frames[0]])
 
     cam_info = dict(eye=eye_w.tolist(), target=target_w.tolist(), W=W, H=H, fov=36.0,
                     engine=engine, device=einfo.get("device"), compute=einfo.get("compute"),
@@ -530,12 +559,20 @@ def main():
 
     for n, i in enumerate(frames):
         set_verts(body, to_bl(verts[i]))
-        classify_and_paint(body, verts[i], keys[i])
+        if cols is None:
+            classify_and_paint(body, verts[i], keys[i])
 
         def dir_bl(D):
             D = np.asarray(D, float)
             return np.array([D[0], -D[2], D[1]], float)
 
+        # Follow the body, same side as the real camera.
+        body_i = to_bl(verts[i])
+        tgt = body_i.mean(0)
+        tgt[2] = float(np.percentile(body_i[:, 2], 55))
+        off = to_bl(eye_w) - to_bl(target_w)
+        cam.location = tuple(tgt + off)
+        look_at(cam, tuple(tgt))
         orient_paddle(paddle, to_bl(Gw[i]), dir_bl(Aw[i]), dir_bl(Nw[i]))
         if np.isfinite(ball[i, 0]):
             ball_ob.hide_render = False
