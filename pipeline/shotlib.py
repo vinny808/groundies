@@ -104,6 +104,7 @@ DEPTH_DOUBT=(0.5,1.0,2.0)   # the hand's speed towards or away from the camera i
 TURN_TOL=20.0      # degrees: the two possible turns of the face count as one reading when this close
 SMALL_PX=80.0      # picture pixels: with a paddle outline shorter than this, drawn paddles of known angle were read up to 14 degrees out
 PUSH_MIN=0.2       # how much closer to the ball's push one turn's normal must lie than the other's (cosines) for the ball to pick it
+RANGE_MAX=25.0     # degrees: a range wider than this ('open, between 43 and 72') tells the player nothing, so it is withheld
 UP_TOL=10.0        # degrees: two estimates of up may move the reading by this much at most
 def hand_velocity(K,dom):
     """Velocity of the paddle hand in camera space, per frame, smoothed over 5 frames (units: metres a frame)."""
@@ -183,7 +184,8 @@ def face_reading(R,up,fh,fps=None,dv=None,up_alt=None):
     elif close: conf='likely'; d1=d2=(d1+d2)/2; out['face_deg']=round(d1)                          # either side of upright and close together: give the middle
     elif swapped: conf,why='unsure','the ball and the fitted paddle disagree about which way the face is turned'
     elif f_ball>0 and f_hand>=0: conf='likely'
-    elif s2!=0 and word(d1)==word(d2): conf='range'
+    elif s2!=0 and word(d1)==word(d2) and abs(abs(d1)-abs(d2))<=RANGE_MAX: conf='range'
+    elif s2!=0 and word(d1)==word(d2): conf,why='unsure','the two ways the paddle could be turned give angles too far apart to be worth stating'
     else: conf,why='unsure','the paddle could be turned either way and nothing in the picture settles it'
     if s2==0: d2=d1
     lo,hi=sorted([abs(d1),abs(d2)])

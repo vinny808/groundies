@@ -257,3 +257,8 @@ class EdgeOn(unittest.TestCase):
 
     def test_a_bar_lying_along_the_shot_is_not_a_face(self):
         self.assertIsNone(SL.edge_reading(self.bar(85), 3, np.array([-30.0, 0.0])))
+
+
+class WideRange(unittest.TestCase):
+    def test_the_limit_on_a_stated_range(self):
+        self.assertLessEqual(SL.RANGE_MAX, 30); self.assertGreaterEqual(SL.RANGE_MAX, 15)
