@@ -735,6 +735,10 @@ def export(S, out, fit=False):
     # placed at the paddle's distance at contact: right at the hit, a guess away from it (ball_note says so).
     head["paddle_pose"] = [[[round(float(v), 4) for v in (S.G[i] - c)], [round(float(v), 4) for v in unit(S.A[i])], [round(float(v), 4) for v in unit(S.N[i])]]
                            if bool(S.measured[max(0, i - 1):i + 2].any()) else None for i in fr]
+    try:                                                      # where the real camera stood, so the reel can look from the same side
+        head["cam_eye"] = [round(float(v), 3) for v in (np.asarray(S.cam_eye, float) - c)]
+    except Exception:
+        head["cam_eye"] = None
     head["ball"] = None
     try:
         z = np.load(f"{S.d}/game_scene.npz"); Cm = z["Cm"]; f_ = float(z["focal"]); Wp, Hp = [float(v) for v in z["WH"]]
