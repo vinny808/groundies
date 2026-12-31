@@ -23,6 +23,7 @@ SAMPLES = int(os.environ.get("STUDIO_SAMPLES", "28"))
 COBALT = (0.045, 0.15, 0.52); KIT = (0.86, 0.85, 0.80); SHORTS = (0.012, 0.02, 0.05); SOLE = (1.0, 0.45, 0.08)
 COURT = (0.012, 0.05, 0.17); APRON = (0.012, 0.035, 0.085); LINE = (0.9, 0.9, 0.86); BALL = (0.55, 0.78, 0.02)
 HAND_R, HAND_L = (41, 65), (77, 101)                        # main-joint ranges of the right and left hand
+HANDLE_MID = 0.045                                           # grip point to the middle of the handle, metres (the reel's own paddle model)
 PADDLE_C = 0.235                                             # grip point to the middle of the face, metres (as in study.paddle_tris)
 
 
@@ -99,6 +100,18 @@ def paddle_poses(h, V, joint):
             k = min(have, key=lambda q: abs(q - i)); R, t = kabsch(V[k][hm], V[i][hm]); G, a, n = poses[k]
             poses[i] = [G @ R.T + t, a @ R.T, n @ R.T]; carried.append(i)
     poses = np.array(poses, np.float32)
+    # The handle goes in the hand. The fit hangs the paddle from where the fingers were measured, which at the size
+    # hands have in video can be a few centimetres off the hand, and the reel now closes the holding hand into a
+    # fist, which moves the fingers again: the handle then showed beside the fist. So the middle of the handle is
+    # put at the middle of the nearer hand, keeping the direction the fit gave. A paddle more than 15 cm from either
+    # hand is left where the fit put it: that is not a small correction, and the reel should show the disagreement.
+    hands = [(joint >= a2) & (joint < b2) for a2, b2 in (HAND_R, HAND_L)]
+    for i in range(F):
+        mid = poses[i, 0] + poses[i, 1] * HANDLE_MID; cs = [V[i][m_].mean(0) for m_ in hands if m_.any()]
+        if cs:
+            c = min(cs, key=lambda q: float(np.linalg.norm(q - mid)))
+            if float(np.linalg.norm(c - mid)) < 0.15:
+                poses[i, 0] = c - poses[i, 1] * HANDLE_MID
     for i in range(1, F):                                       # the fit does not say which side of the paddle its normal points out
         if poses[i, 2] @ poses[i - 1, 2] < 0:                   # of; a flip between frames would spin the drawn paddle half a turn
             poses[i, 2] = -poses[i, 2]
