@@ -81,8 +81,16 @@ def ready_frame(K, fps, contact, a0):
     fps = float(fps) if fps else 30.0
     quiet = (_speed(left, fps) < QUIET_MPS) & (_speed(right, fps) < QUIET_MPS)
     lo = max(a0, contact - READY_LOOKBACK)
-    last = a0
+    # READY is the last quiet stance before the swing starts, not the last quiet frame before contact
+    # (a player who plants at the hit would otherwise be tagged READY on the contact frame).
+    first_move = None
     for i in range(lo, contact):
+        if not quiet[i]:
+            first_move = i
+            break
+    last = a0
+    end = contact if first_move is None else first_move
+    for i in range(lo, end):
         if quiet[i]:
             last = i
     return int(last)

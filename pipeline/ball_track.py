@@ -107,6 +107,9 @@ def choose(tr,boxes,C,s,T,K2=None):
             ins+=bool(((q[0]>b[:,0])&(q[0]<b[:,2])&(q[1]>b[:,1])&(q[1]<b[:,3])).any())
         ins/=len(F); straight=travel/(path+1e-6)
         if travel<25*s or (ins>0.85 and travel<120*s): continue
+        # A ball in play moves. A yellow speck that sits in view for the whole clip can last more
+        # frames than the real ball and used to win on length alone (the owner's 1 s trim).
+        if travel / max(1, int(F[-1] - F[0])) < 4.0 * s: continue
         sc.append((len(F)*straight*(1.3-ins),t))
     sc.sort(key=lambda x:-x[0]); taken=np.zeros(T,bool); keep=[]
     for score,t in sc:

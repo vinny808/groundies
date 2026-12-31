@@ -12,7 +12,7 @@ def prep():
     frs,ball,keep,Cm,pan=BT.run(CLIP,f'{D}/shot.npz'); evs,Sb=BT.events(ball,Cm,masks,W/1280.0); hits=[e for e in evs if e['kind']=='hit']
     # Swings found from the player's own motion (hints.json) count as moments to show even when the ball was not seen at the
     # paddle: with loose balls about, the ball tracker often misses it. They carry no ball speeds and are marked swing_only.
-    try: _sw=[int(x) for x in json.load(open(f'{D}/hints.json'))] if os.path.exists(f'{D}/scouted') else []
+    try: _sw=[int(x) for x in json.load(open(f'{D}/hints.json'))] if (os.path.exists(f'{D}/scouted') or os.path.exists(f'{D}/unconfirmed') or not hits) else []
     except Exception: _sw=[]
     for _f in _sw:
         if 0<=_f<len(ball) and not any(abs(e['frame']-_f)<=15 for e in hits): hits.append(dict(frame=_f,kind='hit',player=0,paddle_gap_px=0.0,v_before=[0.0,0.0],v_after=[0.0,0.0],change=0.0,swing_only=True))

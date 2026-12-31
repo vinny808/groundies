@@ -73,10 +73,10 @@ def segment_dirs(K, hand="right"):
         shoulder.append(_dir(k[H["sh"]], k[H["el"]]))
         elbow.append(_dir(k[H["el"]], k[H["wr"]]))
         wrist.append(_dir(k[H["wr"]], 0.5 * (k[H["idx"]] + k[H["pky"]])))
-        # Hand: the hitting hand, plus the other hand when it is on the paddle (two-handed).
-        hd = _dir(k[H["wr"]], 0.5 * (k[H["idx"]] + k[H["pky"]]))
+        # Hand: wrist to the middle fingertip, so it is not the same direction as the wrist-to-knuckle reading.
+        hd = _dir(k[H["wr"]], k[H["mid"]])
         if np.linalg.norm(k[H["wr"]] - k[Ho["wr"]]) < 0.28:
-            hd = unit(hd + _dir(k[Ho["wr"]], 0.5 * (k[Ho["idx"]] + k[Ho["pky"]])))
+            hd = unit(hd + _dir(k[Ho["wr"]], k[Ho["mid"]]))
         hand_d.append(hd)
     return dict(feet=np.array(feet), legs=np.array(legs), hips=np.array(hips), trunk=np.array(trunk),
                 shoulder=np.array(shoulder), elbow=np.array(elbow), wrist=np.array(wrist), hand=np.array(hand_d))
@@ -90,6 +90,12 @@ def measure(K, fps=30.0, hand="right", contact=None, a0=None, a1=None):
     contact = int(np.clip(0 if contact is None else contact, 0, T - 1))
     a0 = max(0, contact - 20) if a0 is None else int(a0)
     a1 = min(T - 1, contact + 12) if a1 is None else int(a1)
+    if len(K) >= 3:
+        ker = np.array([1.0, 2.0, 1.0]) / 4
+        Ks = K.copy()
+        for c in range(3):
+            Ks[:, :, c] = np.stack([np.convolve(np.pad(K[:, j, c], 1, mode="edge"), ker, mode="valid") for j in range(K.shape[1])], 1)
+        K = Ks
     dirs = segment_dirs(K, hand)
     peaks = []
     curves = {}
@@ -97,7 +103,9 @@ def measure(K, fps=30.0, hand="right", contact=None, a0=None, a1=None):
         spd = _smooth(_ang_speed(dirs[key], fps))
         curves[key] = [round(float(v), 1) for v in spd[a0:a1 + 1]]
         window = spd[a0:a1 + 1]
-        if not len(window) or float(window.max()) < 20:
+        # 4 mm of joint jitter on a still body used to clear 20 deg/s and invent an order.
+        floor = max(60.0, 2.5 * float(np.median(window)) + 20.0) if len(window) else 60.0
+        if not len(window) or float(window.max()) < floor:
             peaks.append(dict(segment=key, label=label, frame=None, deg_s=None, t_ms=None, weak=True))
             continue
         j = int(np.argmax(window))
@@ -112,7 +120,8 @@ def measure(K, fps=30.0, hand="right", contact=None, a0=None, a1=None):
                          gap_ms=round((b["frame"] - a["frame"]) * 1000.0 / fps, 1)))
     measured_order = [p["segment"] for p in sequence]
     expected = [s for s in ORDER if s in measured_order]
-    in_order = measured_order == expected
+    # Too few confident peaks: do not call the order wrong.
+    in_order = True if len(measured_order) < 3 else measured_order == expected
     out_of = []
     if not in_order:
         rank = {s: i for i, s in enumerate(ORDER)}

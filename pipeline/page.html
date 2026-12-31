@@ -27,7 +27,7 @@
   .wheel::before { left:0; background:linear-gradient(90deg, #10141a, transparent); }
   .wheel::after { right:0; background:linear-gradient(270deg, #10141a, transparent); }
   .wheel .mark { position:absolute; left:50%; top:4px; bottom:4px; width:3px; margin-left:-1.5px; border-radius:2px; background:var(--accent); pointer-events:none; }
-  .stepper { display:flex; gap:8px; margin-top:10px; }
+  .stepper { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
   .stepper button { flex:1; margin:0; padding:12px 4px; font-size:16px; touch-action:manipulation; user-select:none; -webkit-user-select:none; }
   .speeds button { padding:8px 4px; font-size:14px; }
   .stepper button.on { border-color:var(--accent); color:var(--accent); }
@@ -81,7 +81,7 @@
       <label class="mode"><input type="radio" name="mode" value="clip"><span><b>One short stretch</b><br><small>Up to __CLIP_MAX__ seconds, with every player in 3D on every frame.</small></span></label>
       <div class="row">
         <div><label>Start (seconds)</label><input type="number" id="start" min="0" step="0.1" value="0" inputmode="decimal"></div>
-        <div><label>Length (seconds, up to <span id="maxv">__WHOLE_MAX__</span>)</label><input type="number" id="len" min="1" step="1" value="30" inputmode="numeric"></div>
+        <div><label>Length (seconds, up to <span id="maxv">__WHOLE_MAX__</span>)</label><input type="number" id="len" min="1" step="0.1" value="30" inputmode="decimal"></div>
       </div>
       <label class="check"><input type="checkbox" id="slowmo"><span>This video is already slow motion (a replay or slow-mo recording). Leave off for normal-speed video.</span></label>
       <div id="whoBox">
@@ -240,7 +240,7 @@ let who = null;            // the player tapped to follow: { x, y } as shares of
 function fitLength() {
   const m = mode(), max = MAXES[m], dur = $("preview").duration, st = parseFloat($("start").value) || 0;
   $("maxv").textContent = max; $("len").max = max;
-  const left = isFinite(dur) ? Math.max(1, Math.floor(dur - st)) : max;
+  const left = isFinite(dur) ? Math.max(1, Math.round((dur - st) * 10) / 10) : max;
   $("len").value = m === "hits" ? Math.min(max, left) : Math.min(8, left);
   costNote();
 }
@@ -384,7 +384,7 @@ async function done(job, s) {
   $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o.dataset.which === "video"));
   const secs = Math.round((m.frames || 0) / 30);
   $("summary").textContent = m.mode === "hits" && m.swings != null ? followedText(m, secs) : m.mode === "hits"
-    ? (m.hits ? m.hits + " hit" + (m.hits === 1 ? "" : "s") + " found in " + secs + " s of video" : "No hits were found in " + secs + " s of video")
+    ? (m.hits ? m.hits + " hit" + (m.hits === 1 ? "" : "s") + " found in " + secs + " s of video" : "No hit was confirmed in " + secs + " s of video. The swing is still shown, marked unconfirmed.")
       + (m.candidates > m.hits ? " (" + (m.candidates - m.hits) + " other moment" + (m.candidates - m.hits === 1 ? "" : "s") + " checked and set aside)" : "") + ". Used " + (m.gpu_seconds || 0) + " s of GPU time."
     : (m.players||0) + " player" + (m.players===1?"":"s") + " tracked over " + (m.frames||0) + " frames. Took " + (m.gpu_seconds||"?") + " s of GPU time.";
   try {
@@ -422,7 +422,7 @@ function table(d, m) {
     const tr = document.createElement("tr");
     const hit = e.event === "hit";
     if (hit && e.speed_mph == null && e.ball_seen !== false) missing++;
-    tr.appendChild(cell(e.t.toFixed(2) + " s")); tr.appendChild(cell(hit ? (e.ball_seen === false ? "Swing (ball not seen)" : "Hit") : e.event === "swing" ? "Swing, no hit confirmed" : "Bounce"));
+    tr.appendChild(cell(e.t.toFixed(2) + " s")); tr.appendChild(cell(hit ? (e.unconfirmed || e.ball_seen === false ? "Unconfirmed hit" : "Hit") : e.event === "swing" ? "Swing, no hit confirmed" : "Bounce"));
     tr.appendChild(cell(hit ? (e.hitter_side ? e.hitter_side[0].toUpperCase() + e.hitter_side.slice(1) + " side" : (e.player || "")) : ""));
     tr.appendChild(cell(hit ? [e.wing && !/unclear/.test(e.wing) ? e.wing : "", e.shot].filter(Boolean).join(" ") : e.event === "swing" ? (e.why || "") : (e.zone || "")));
     tr.appendChild(cell(e.speed_mph != null ? e.speed_mph + " mph" : ""));

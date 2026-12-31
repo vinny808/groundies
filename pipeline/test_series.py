@@ -39,6 +39,24 @@ class Series(unittest.TestCase):
         d = J.compare_series(a, b)
         self.assertAlmostEqual(d["at_contact"]["knee_left_deg"], 30, delta=1.5)
 
+    def test_contact_is_not_smeared_by_smoothing(self):
+        frames = [to_camera(body(knee_l=20)) for _ in range(33)]
+        frames[20] = to_camera(body(knee_l=50))
+        s = J.series(np.stack(frames), UP, "right", contact=20)
+        i = s["frames"].index(20)
+        self.assertGreater(s["curves"]["knee_left_deg"][i], 40)
+
+    def test_turn_to_the_players_own_right_is_positive(self):
+        from test_joints import placed
+        k0 = placed(facing="camera")
+        kR = k0.copy()
+        kR[J.R_SHOULDER] = kR[J.R_SHOULDER] + [0, 0, 0.12]
+        kR[J.L_SHOULDER] = kR[J.L_SHOULDER] + [0, 0, -0.12]
+        K = np.stack([k0] * 10 + [kR] * 11)
+        s = J.series(K, UP, "right", contact=10)
+        i = s["frames"].index(10)
+        self.assertGreater(s["curves"]["shoulder_turn_deg"][i], 10)
+
 
 class Chain(unittest.TestCase):
     def test_a_still_body_has_no_confident_peaks(self):
@@ -47,6 +65,11 @@ class Chain(unittest.TestCase):
         self.assertEqual(r["expected"][0], "feet")
         self.assertEqual(r["expected"][-1], "hand")
         self.assertTrue(all(p["weak"] or p["deg_s"] is None or p["deg_s"] < 25 for p in r["peaks"]))
+        rng = np.random.default_rng(0)
+        noisy = np.stack([to_camera(body()) + rng.normal(0, 0.004, (70, 3)) for _ in range(33)])
+        r2 = chain.measure(noisy, fps=30, contact=20)
+        self.assertTrue(r2["in_order"], r2["sequence"])
+        self.assertFalse(r2["out_of_sequence"])
 
     def test_order_flag_when_hand_peaks_first(self):
         # Build a clip where the hand direction changes first and the feet last.
@@ -76,6 +99,18 @@ class Footwork(unittest.TestCase):
             K[i, 20, 0] += 0.07 * 8
         st = footwork.steps(K, fps=30, a0=0, a1=39)
         self.assertTrue(any(s["kind"] == "big" for s in st), st)
+
+    def test_ready_is_before_the_swing_not_the_frame_before_contact(self):
+        K = np.stack([to_camera(body())] * 40)
+        for i in range(10, 18):
+            K[i, J.R_ANKLE, 0] += 0.06 * (i - 9)
+            K[i, 20, 0] += 0.06 * (i - 9)
+        for i in range(18, 40):
+            K[i, J.R_ANKLE, 0] += 0.06 * 8
+            K[i, 20, 0] += 0.06 * 8
+        ready = footwork.ready_frame(K, 30, 24, 0)
+        self.assertLess(ready, 12, ready)
+        self.assertGreaterEqual(ready, 0)
 
     def test_paddle_back_before_bounce_is_measured(self):
         K = np.stack([to_camera(body())] * 40)

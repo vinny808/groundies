@@ -1,6 +1,6 @@
 # Groundies GPU pipeline
 
-**Version 0.15.0** · Last updated 2026-12-31 (set in `version.py`, shown on the breakdown video and in `shots.json`)
+**Version 0.15.1** · Last updated 2026-12-31 (set in `version.py`, shown on the breakdown video and in `shots.json`)
 
 This folder is the rented-GPU route: it takes a short video of a pickleball point and produces 3D bodies,
 3D paddles, the ball's path, each hit and bounce, and a shot table with ball speed. It is separate from the
@@ -396,6 +396,15 @@ is out of sequence. `footwork.py` finds READY, BOUNCE, paddle-back time against 
 
 The page can compare two hits, lined up at contact, with the angle differences listed. Compare uses the saved
 scenes, so it costs no extra GPU.
+
+## Short clips, missed hits, and a blank page (0.15.1)
+
+A 1.41 s clip of a real hit came back from the live app with no hits and a blank page. Three things stacked:
+the page floored the length to 1 s; on that trim the ball chooser kept a slow yellow blob that lasted more
+frames than the real ball; and even on the full clip the contact looked like a bounce that kept going the
+same way sideways, so it was dropped. The page now keeps the clip's real length, a track must actually move
+to count as the ball, and an upward strike well above the floor is kept. If no hit is confirmed, the clip
+is still analysed and the swing is shown as an unconfirmed hit rather than a blank page.
 
 ## Joint angles at contact (from 0.13.0; reviewed and cut back in 0.14.1)
 

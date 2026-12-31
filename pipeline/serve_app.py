@@ -607,11 +607,14 @@ def web():
             # tapped player: their swings. "Every player" ticked: everyone's swings (slow). Neither: hits from the ball's path.
             n = len(p["windows"])
             if n == 0:
+                # plan() now falls back to a whole-clip window; this is only if even that could not be cut.
                 json.dump(dict(events=[dict(frame=int(b), t=round(b / 30, 2), event="bounce") for b in p["bounces"]]), open(f"{d}/shots.json", "w"))
                 _write_status(job, state="done", step="Done", pct=100, finished=time.time(),
                               summary=dict(mode="hits", hits=0, candidates=0, frames=T, gpu_seconds=0, no_video=True))
             else:
-                _write_status(job, state="planned", step="Ready to follow your player" if p.get("scout") else f"Found {n} likely hits", pct=25, candidates=n, frames=T)
+                step = "Ready to follow your player" if p.get("scout") else (
+                    "No hit confirmed: analysing the swing anyway" if p.get("fallback") else f"Found {n} likely hits")
+                _write_status(job, state="planned", step=step, pct=25, candidates=n, frames=T)
             return _read_status(job).get("state")
         _background(job, work, (f"{me}/api/check",), 3600, {"planned": f"{gpu}/run/{job}"})
         return {"state": "planning"}
@@ -652,10 +655,15 @@ def web():
             hit_wins = []
             for w in wins:
                 try:
-                    if any(e["event"] == "hit" for e in json.load(open(f"{d}/{w['dir']}/shots.json")).get("events", [])):
+                    sj = json.load(open(f"{d}/{w['dir']}/shots.json"))
+                    if any(e["event"] == "hit" for e in sj.get("events", [])) or os.path.exists(f"{d}/{w['dir']}/shot.npz"):
+                        if not any(e["event"] == "hit" for e in sj.get("events", [])):
+                            import hits_first as HFu
+                            HFu.add_swing_events(f"{d}/{w['dir']}")
                         hit_wins.append(w)
                 except Exception:
-                    pass
+                    if os.path.exists(f"{d}/{w['dir']}/shot.npz"):
+                        hit_wins.append(w)
             drawn = [0]
 
             def draw(w):

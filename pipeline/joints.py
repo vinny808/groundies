@@ -218,7 +218,8 @@ def turn_deg_up(now, setup, up):
     """Signed turn from setup to now, around `up`. + = toward the player's right (the across vector turns that way)."""
     c = float(np.clip(now @ setup, -1, 1))
     s = float(np.cross(setup, now) @ up)
-    return float(np.degrees(np.arctan2(s, c)))
+    # Camera space is y-down, so the raw cross-product sign is opposite the player's own right.
+    return float(-np.degrees(np.arctan2(s, c)))
 
 
 def hand_px(K, k2, frame):
@@ -285,9 +286,14 @@ def phases(path, contact, a0, a1, forward=None):
     else:
         d = np.linalg.norm(path[sl] - path[contact], axis=1)
         top = a0 + int(np.argmax(d))
-    # Setup: walk back from the top while the path is still moving away from contact; else a0.
-    if top > a0:
-        setup = a0
+    # Setup: the last nearly still frame before the backswing, else the start of the window.
+    if T > 1:
+        spd = np.r_[0.0, np.linalg.norm(np.diff(path, axis=0), axis=1)]
+        quiet = 0.012
+        for i in range(top, a0 - 1, -1):
+            if spd[i] <= quiet:
+                setup = i
+                break
     return dict(setup=int(setup), backswing_top=int(top), contact=int(contact), finish=int(finish))
 
 
@@ -366,6 +372,13 @@ def series(K, up, hand="right", k2=None, hand_share=None, contact=None, path=Non
         why["separation_deg"] = "weaker from this camera angle: chest and hip turn both use depth"
 
     ph = phases(path if path is not None else K[:, HAND[hand]["wr"]], contact, a0, a1, forward)
+    # A 5-frame mean smears a contact spike (a 50 deg knee read 26). Keep the marked frames on the raw reading.
+    for mark in (ph["setup"], ph["backswing_top"], ph["contact"], ph["finish"]):
+        if mark in frames:
+            i = frames.index(mark)
+            for key in SERIES_KEYS:
+                if raw[key][i] is not None:
+                    curves[key][i] = round(float(raw[key][i]), 1)
     # Pack curves as lists aligned with `frames` (window only), plus the full-clip index of each sample.
     return dict(
         frames=frames,
