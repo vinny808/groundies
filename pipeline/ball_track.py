@@ -96,7 +96,7 @@ def split_hand(tr,C,K2,boxes):
             a=k
     return out
 def choose(tr,boxes,C,s,T,K2=None):
-    tr=split_hand(tr,C,K2,boxes); sc=[]
+    tr=split_hand(tr,C,K2,boxes); sc=[]; aside=[]
     for t in tr:
         if len(t['f'])<5: continue
         P=np.array(t['p']); F=np.array(t['f']); travel=np.linalg.norm(P[-1]-P[0]); path=np.linalg.norm(np.diff(P,axis=0),axis=1).sum()
@@ -106,7 +106,13 @@ def choose(tr,boxes,C,s,T,K2=None):
             q=(C[f]@np.array([p[0],p[1],1]))[:2]; b=boxes[:,f]
             ins+=bool(((q[0]>b[:,0])&(q[0]<b[:,2])&(q[1]>b[:,1])&(q[1]<b[:,3])).any())
         ins/=len(F); straight=travel/(path+1e-6)
-        if travel<25*s or (ins>0.85 and travel<120*s): continue
+        if travel<25*s: continue
+        if ins>0.85 and travel<120*s:
+            # Mostly inside a player's box and not gone far: usually a yellow speck on the player, so it is set
+            # aside. But when the player fills the picture (close or slow-motion footage) the real ball's flight
+            # after the hit is like this too, so it gets a second chance below if it carries on from a kept track.
+            if straight>=0.8 and travel/max(1,int(F[-1]-F[0]))>=4.0*s: aside.append(t)
+            continue
         # A ball in play moves. A yellow speck that sits in view for the whole clip can last more
         # frames than the real ball and used to win on length alone (the owner's 1 s trim).
         if travel / max(1, int(F[-1] - F[0])) < 4.0 * s: continue
@@ -117,6 +123,17 @@ def choose(tr,boxes,C,s,T,K2=None):
         if taken[F[0]:F[-1]+1].mean()>0.2: continue
         # must connect roughly to neighbours already kept
         taken[F[0]:F[-1]+1]=True; keep.append(t)
+    # Second chance: a set-aside track that starts just after a kept one ends (or ends just before one starts), close
+    # by, is the same ball on the other side of the paddle, where it is hidden for a few frames.
+    hgt=float(np.median(boxes[:,:,3]-boxes[:,:,1])) if boxes.size else 300*s
+    for t in sorted(aside,key=lambda t:t['f'][0]):
+        F=np.array(t['f'])
+        if taken[F[0]:F[-1]+1].mean()>0.2: continue
+        for k in list(keep):
+            after=0<F[0]-k['f'][-1]<=15 and np.linalg.norm(np.array(t['p'][0])-np.array(k['p'][-1]))<0.6*hgt
+            before=0<k['f'][0]-F[-1]<=15 and np.linalg.norm(np.array(t['p'][-1])-np.array(k['p'][0]))<0.6*hgt
+            if after or before:
+                taken[F[0]:F[-1]+1]=True; keep.append(t); break
     keep.sort(key=lambda t:t['f'][0]); return keep
 def run(clip,npz):
     Z=np.load(npz); boxes=Z['boxes']; C,W,H=global_motion(clip,boxes); T=len(C); s=W/1280
@@ -127,6 +144,7 @@ def run(clip,npz):
     pan=[float(C[i][0,2]) for i in range(T)]
     return None,ball,keep,C,pan
 
+GAP_HIT=14         # frames: the longest gap in the ball's track that a hit is looked for in
 def events(ball,C,masks,s,mscale=2.0):
     """contacts and bounces from sharp changes in the ball's path (camera movement removed)"""
     T=len(ball); ok=np.isfinite(ball[:,0]); S=np.full((T,2),np.nan)
@@ -141,17 +159,35 @@ def events(ball,C,masks,s,mscale=2.0):
         a=vel(k-5,k); b=vel(k,k+5)
         if a is None or b is None: continue
         dv[k]=np.linalg.norm(b-a); V[k]=(a,b)
+    # The ball is hidden for a few frames right at the paddle, most of all in close or slow-motion footage, so the
+    # bend often falls in a gap of the track where the loop above cannot look. For each short gap, the paths either
+    # side are carried into it as straight lines; where they come closest is when and where the ball was struck.
+    seen=np.where(ok)[0]; gaps={}
+    for a_,b_ in zip(seen[:-1],seen[1:]):
+        if not 2<=b_-a_<=GAP_HIT: continue
+        va,vb=vel(a_-5,a_),vel(b_,b_+5)
+        if va is None or vb is None: continue
+        rel=va-vb; d0=S[a_]-S[b_]-va*a_+vb*b_; den=float(rel@rel)
+        t=-(d0@rel)/den if den>1e-9 else None
+        if t is None or not a_<=t<=b_: t=(a_+b_)/2            # the lines do not meet inside the gap: the ball was at the paddle while hidden, so the middle of the gap
+        t=float(t)
+        k=int(round(t)); pos=(S[a_]+va*(t-a_)+S[b_]+vb*(t-b_))/2
+        if np.linalg.norm(vb-va)>dv[k]:
+            dv[k]=np.linalg.norm(vb-va); V[k]=(va,vb); gaps[k]=(C[k]@np.array([pos[0],pos[1],1.0]))[:2]
     ev=[]
     for k in sorted(V,key=lambda k:-dv[k]):
         if dv[k]<3.0*s or any(abs(k-e['frame'])<8 for e in ev): continue
+        if any(abs(k-e['frame'])<15 and e['change']>=3*dv[k] for e in ev): continue      # a faint bend right beside a sharp one is the same touch seen twice (slow motion)
         a,b=V[k]; best=(1e9,-1)
         for p in range(masks.shape[0]):
             for f in range(max(0,k-2),min(T,k+3)):
-                if not ok[f]: continue
+                if k in gaps and f!=k: continue
+                if k not in gaps and not ok[f]: continue
                 ys,xs=np.where(masks[p,f])
                 if len(xs)<5: continue
-                d=np.hypot(xs*mscale-ball[f,0],ys*mscale-ball[f,1]).min()
+                bx,by=gaps[k] if k in gaps else ball[f]
+                d=np.hypot(xs*mscale-bx,ys*mscale-by).min()
                 if d<best[0]: best=(d,p)
         kind='hit' if best[0]<26*s else ('bounce' if a[1]>0.5*s and b[1]<a[1]-1.5*s else 'unknown')
-        ev.append(dict(frame=int(k),kind=kind,player=int(best[1]) if kind=='hit' else -1,paddle_gap_px=round(float(best[0]),1),v_before=[round(float(v),1) for v in a],v_after=[round(float(v),1) for v in b],change=round(float(dv[k]),1)))
+        ev.append(dict(frame=int(k),kind=kind,player=int(best[1]) if kind=='hit' else -1,paddle_gap_px=round(float(best[0]),1),v_before=[round(float(v),1) for v in a],v_after=[round(float(v),1) for v in b],change=round(float(dv[k]),1),in_gap=bool(k in gaps)))
     ev.sort(key=lambda e:e['frame']); return ev,S

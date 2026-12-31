@@ -99,3 +99,24 @@ class OwnerClip(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HitInAGap(unittest.TestCase):
+    """The ball is hidden at the paddle for a few frames: the hit is found inside that gap of its track."""
+    def test_a_bend_hidden_in_a_gap_is_found_near_its_middle(self):
+        import ball_track as BT
+        T = 40; ball = np.full((T, 2), np.nan, np.float32); C = [np.eye(3) for _ in range(T)]
+        for f in range(5, 18): ball[f] = (100 + 6 * f, 300 - 2 * f)            # in, to the right
+        for f in range(24, 36): ball[f] = (208 - 12 * (f - 21), 258 - 3 * (f - 21))     # out, to the left, after six hidden frames
+        masks = np.zeros((1, T, 270, 480), bool); masks[0, :, 120:136, 98:112] = True      # the paddle, where the ball turns round
+        ev, _ = BT.events(ball, C, masks, 1.0)
+        hits = [e for e in ev if e["kind"] == "hit"]
+        self.assertEqual(len(hits), 1); self.assertTrue(17 <= hits[0]["frame"] <= 24); self.assertTrue(hits[0]["in_gap"])
+
+    def test_a_long_gap_is_not_searched(self):
+        import ball_track as BT
+        T = 80; ball = np.full((T, 2), np.nan, np.float32); C = [np.eye(3) for _ in range(T)]
+        for f in range(5, 18): ball[f] = (100 + 6 * f, 300 - 2 * f)
+        for f in range(50, 62): ball[f] = (208 - 12 * (f - 47), 258 - 3 * (f - 47))
+        ev, _ = BT.events(ball, C, np.zeros((1, T, 270, 480), bool), 1.0)
+        self.assertFalse([e for e in ev if e.get("in_gap")])

@@ -103,6 +103,7 @@ SIDE_MIN=0.25      # how squarely the face must lead the swing before we say whi
 DEPTH_DOUBT=(0.5,1.0,2.0)   # the hand's speed towards or away from the camera is tried at these multiples; the leading side must not change
 TURN_TOL=20.0      # degrees: the two possible turns of the face count as one reading when this close
 SMALL_PX=80.0      # picture pixels: with a paddle outline shorter than this, drawn paddles of known angle were read up to 14 degrees out
+PUSH_MIN=0.2       # how much closer to the ball's push one turn's normal must lie than the other's (cosines) for the ball to pick it
 UP_TOL=10.0        # degrees: two estimates of up may move the reading by this much at most
 def hand_velocity(K,dom):
     """Velocity of the paddle hand in camera space, per frame, smoothed over 5 frames (units: metres a frame)."""
@@ -159,6 +160,15 @@ def face_reading(R,up,fh,fps=None,dv=None,up_alt=None):
     agree=lambda n: (lambda l,b: 0 if abs(l)<SIDE_MIN or abs(b)<SIDE_MIN else (1 if l*b>0 else -1))(lead_of(n),ball_of(n))
     f_hand=1 if m1-m2>0.15 else (-1 if m2-m1>0.15 else 0); f_ball=1 if agree(N)>agree(N2) else (-1 if agree(N2)>agree(N) else 0); swapped=False
     if agree(N)<0 and agree(N2)>0: N,N2=N2,N; f_ball=1; f_hand=-f_hand; m1,m2=m2,m1; swapped=True      # the fit's turn has hand and ball at odds and the other does not
+    # The ball can also pick the turn by direction, not only by side: a struck ball is pushed along the face's normal, so
+    # in the picture its change of velocity should lie along the normal as drawn there. The two turns' normals point
+    # different ways in the picture (they are mirror images across the handle's line), so when one lies clearly closer
+    # to the ball's push than the other, that is the turn. Only when the side is not in dispute and both can be compared.
+    if dvu is not None and f_ball==0 and agree(N)>=0 and agree(N2)>=0:
+        al1,al2=abs(ball_of(N)),abs(ball_of(N2))
+        if al1>0 and al2>0 and abs(al1-al2)>=PUSH_MIN:
+            if al2>al1: N,N2=N2,N; f_hand=-f_hand; m1,m2=m2,m1; swapped=True
+            f_ball=1; out['face_turn_by_push']=[round(max(al1,al2),2),round(min(al1,al2),2)]
     (d1,s1,l1,b1,nv),(d2,s2,l2,b2,_)=one(N,upm),one(N2,upm); word=lambda d: 'square' if abs(d)<5 else ('open' if d>0 else 'closed')
     up_spread=abs(one(N,ups[0])[0]-one(N,ups[1])[0]) if len(ups)>1 else 0.0
     close=s2!=0 and abs(d1-d2)<=TURN_TOL; why=None
