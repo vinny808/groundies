@@ -37,7 +37,21 @@ def prep():
     # A second estimate of up, from the players themselves: head over ankles, middle value over the clip (no sideways lean of the camera
     # assumed, as for the floor). The floor fit above can be far out when one player is in view for a moment, so face_reading wants both.
     hb=np.concatenate([K[p][:,0]-(K[p][:,13]+K[p][:,14])/2 for p in range(P)]); hb=np.median(hb/(np.linalg.norm(hb,axis=1,keepdims=True)+1e-9),axis=0); hb[0]=0; up_body=hb/(np.linalg.norm(hb)+1e-9)
-    face_at=lambda p,fh,dv: SL.face_reading(fits[p],Mw[1],SL.contact_frame(ball,int(fh)),FPS,dv,up_alt=up_body)
+    # A third word on which way is up, and the best when it is there: the upright edges of posts, fences and banners in
+    # the picture (upright.py). The two above both lean on the player and a player in a ready stance leans forward
+    # (measured on one clip: floor -10 degrees, body +19, the scene's edges 0.4 with every frame within half a degree).
+    # When the scene's answer is strong it is used alone; otherwise the two above must agree, as before.
+    scene_up=None
+    try:
+        import upright
+        scene_up=upright.up_of_video(CLIP,f,Z['boxes'] if 'boxes' in Z.files else None)
+    except Exception as e_: print('scene up failed:',e_,flush=True)
+    SCENE=np.array(scene_up['up'],np.float32) if scene_up and upright.strong(scene_up) else None
+    def face_at(p,fh,dv):
+        r=SL.face_reading(fits[p],SCENE if SCENE is not None else Mw[1],SL.contact_frame(ball,int(fh)),FPS,dv,up_alt=None if SCENE is not None else up_body)
+        r['face_up_from']='upright edges in the scene' if SCENE is not None else 'the floor under the player and the player\'s own stance'
+        if scene_up: r['scene_up_pitch_deg']=scene_up['pitch_deg']; r['scene_up_spread_deg']=scene_up['spread_deg']; r['scene_up_edges']=scene_up['inliers']
+        return r
     tw=lambda X: (X@Mw.T)+np.array([0,c0,0],np.float32); Vw=tw(V); pc=Vw.mean(2); lo=pc.reshape(-1,3).min(0); hi=pc.reshape(-1,3).max(0); centre=np.array([(lo[0]+hi[0])/2,0.95,(lo[2]+hi[2])/2],np.float32); span=float(np.hypot(hi[0]-lo[0],hi[2]-lo[2])); dist=float(max(7.5,5.0+1.5*span)) if P<3 else float(max(9,(span/2+1.5)/0.34))
     pad=[]
     for p in range(P):
