@@ -1,5 +1,5 @@
 """Studio reel: the parts that can be checked without Blender or a GPU."""
-import unittest
+import os, unittest
 import numpy as np
 import studio, studio_post, fitbody
 
@@ -49,8 +49,8 @@ class Paddle(unittest.TestCase):
 
 class Kit(unittest.TestCase):
     def test_garments_file_matches_the_body_model(self):
-        g = np.load("fit_garments.npz")
-        for k in ("shirt", "shorts", "shoe", "sock", "joint"):
+        g = np.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fit_garments.npz"))
+        for k in ("shirt", "shorts", "shoe", "sock", "sole", "joint"):
             self.assertEqual(len(g[k]), 18439)
         shirt, shorts, shoe = g["shirt"] > 127, g["shorts"] > 127, g["shoe"] > 127
         self.assertLess(int((shirt & shorts).sum()), 400)                   # only the untucked hem of the shirt laps the waistband
