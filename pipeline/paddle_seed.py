@@ -58,6 +58,36 @@ def leash(mask, k2, scale=2.0):
     return False
 
 
+def holding(mask, k2, scale=2.0):
+    """(left, right): which of the player's hands this frame's paddle outline reaches. Both for a two-handed shot."""
+    ys, xs = np.where(mask)
+    if len(xs) < 20:
+        return (False, False)
+    P = np.stack([(xs + 0.5) * scale, (ys + 0.5) * scale], 1); out = []
+    for hand, fore in hand_boxes(k2):                       # right first, then left
+        out.append(bool(float(np.linalg.norm(P - hand, axis=1).min()) < 0.3 * fore))
+    return (out[1], out[0])
+
+
+def holders(masks, K2, reach=12, scale=2.0):
+    """For every frame, (left, right): which hands hold the paddle. Each frame's own answer is settled by a vote over
+    the two frames either side; a frame with no outline takes the nearest settled frame's answer within `reach`
+    frames (the paddle hidden behind the body is still in the hand), and beyond that no hand is said to hold it."""
+    T = len(masks); raw = [holding(masks[i], K2[i], scale) for i in range(T)]; seen = [bool(masks[i].any()) for i in range(T)]; vote = [None] * T
+    for i in range(T):
+        if not seen[i] or not any(raw[i]):
+            continue
+        w = [raw[j] for j in range(max(0, i - 2), min(T, i + 3)) if seen[j] and any(raw[j])]
+        vote[i] = (sum(a for a, _ in w) * 2 >= len(w), sum(b for _, b in w) * 2 >= len(w))
+    known = [i for i in range(T) if vote[i] is not None]; out = []
+    for i in range(T):
+        if vote[i] is not None:
+            out.append(vote[i]); continue
+        k = min(known, key=lambda q: abs(q - i)) if known else None
+        out.append(vote[k] if k is not None and abs(k - i) <= reach else (False, False))
+    return out
+
+
 def load(device="cuda"):
     import os
     os.environ.setdefault("HF_HOME", "/models/hf")

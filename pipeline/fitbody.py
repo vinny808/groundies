@@ -20,21 +20,46 @@ def fit_shape(n=N_SHAPE):
     return s
 
 
-def fit_vertices(head, r):
+# A hand closed round a paddle handle, in the body model's own hand settings (54 numbers for one hand; the same
+# numbers close the other hand as its mirror image). Found by search on the model itself: from the open hand, the
+# settings were moved until the four fingertips lay 3.5 to 4 cm from the middle of the palm and the thumb closed
+# over the index finger, which is a fist round a 3 cm handle. At the size hands have in most video the model gives
+# both hands much the same half-open pose whether or not they hold anything, so the handle passed through an open
+# palm. This is drawing, not measuring: it is used only in the studio reel, only on a hand the paddle's outline
+# reaches, and no reading (wrist, forearm) is taken from it.
+GRIP = np.array([-0.3438, 0.5829, -0.6091, 0.0198, -0.0581, -0.3398, 0.6355, -0.4639, 0.4269, -0.1438, -0.5849, 0.5831, -0.1045, -0.0005, 0.0, -0.0471, 0.6476, -0.6892, 0.4067, -0.1201, -0.7199, 0.6401, 0.2259, -0.1295, -0.0501, 0.2383, 0.7103, -0.6793, 0.4178, -0.1712, -0.6244, 0.4578, 0.6181, -0.2743, -0.1911, 0.4374, 0.6512, -0.5116, 0.3699, -0.1256, -0.3679, 0.0189, 0.1195, -0.0348, -0.0405, 0.1271, -0.0882, -0.011, 0.0031, 0.0058, 0.1093, -0.175, 0.0844, 0.0033], np.float32)
+GRIP_SHARE = 0.85            # how far towards the grip the holding hand is moved; the rest stays the model's own
+
+
+def with_grip(hand_pose, left=False, right=False, share=GRIP_SHARE):
+    """hand_pose: the model's 108 hand settings (left hand's 54, then the right's). The holding hand(s) moved to the grip."""
+    h = np.array(hand_pose, np.float32).copy()
+    if left:
+        h[:54] = (1 - share) * h[:54] + share * GRIP
+    if right:
+        h[54:] = (1 - share) * h[54:] + share * GRIP
+    return h
+
+
+def fit_vertices(head, r, left=False, right=False):
     """The fit body in the pose of one SAM 3D Body result `r`, in the same camera space as r['pred_vertices']
-    (before the camera offset is added). head: the model's pose head (model.head_pose). Returns points x 3, float32."""
+    (before the camera offset is added). head: the model's pose head (model.head_pose). left/right: which hands
+    hold the paddle on this frame (see with_grip). Returns points x 3, float32."""
     import torch
     dev = next(head.parameters()).device
     t = lambda k: torch.as_tensor(np.asarray(r[k], np.float32), device=dev)[None]
     with torch.no_grad():
         g = t("global_rot")
         v = head.mhr_forward(global_trans=g * 0, global_rot=g, body_pose_params=t("body_pose_params"),
-                             hand_pose_params=t("hand_pose_params"), scale_params=t("scale_params"),
+                             hand_pose_params=torch.as_tensor(with_grip(r["hand_pose_params"], left, right), device=dev)[None], scale_params=t("scale_params"),
                              shape_params=torch.as_tensor(fit_shape(), device=dev)[None],
                              expr_params=torch.zeros(1, 72, device=dev))
         v = v[0] if isinstance(v, (tuple, list)) else v
         v = v[0].clone(); v[..., [1, 2]] *= -1               # the model's own change to camera space
     return v.cpu().numpy().astype(np.float32)
+
+
+POSE_KEYS = ("global_rot", "body_pose_params", "hand_pose_params", "scale_params")     # what fit_vertices needs from a result
 
 
 # ---- clothes: which part of the body each point belongs to, worked out once on the model's standing pose ----------

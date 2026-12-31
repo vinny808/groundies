@@ -47,3 +47,34 @@ class Leash(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Holding(unittest.TestCase):
+    """Which hand the paddle is in, frame by frame, for closing that hand round the handle in the reel."""
+    def two(self, right=(500.0, 500.0), left=(300.0, 500.0), fore=80.0):
+        k = np.zeros((70, 2), np.float32) + 5000
+        k[list(range(21, 41))] = right; k[41] = (right[0], right[1] - 10); k[8] = (right[0], right[1] - 10 - fore)
+        k[list(range(42, 62))] = left; k[62] = (left[0], left[1] - 10); k[7] = (left[0], left[1] - 10 - fore)
+        return k
+
+    def mask(self, x0, y0, x1, y1):
+        m = np.zeros((540, 960), bool); m[y0 // 2:y1 // 2, x0 // 2:x1 // 2] = True; return m
+
+    def test_the_hand_the_outline_reaches_holds_it(self):
+        self.assertEqual(PS.holding(self.mask(495, 420, 560, 505), self.two()), (False, True))
+        self.assertEqual(PS.holding(self.mask(240, 420, 305, 505), self.two()), (True, False))
+
+    def test_two_hands_on_the_handle_both_hold_it(self):
+        self.assertEqual(PS.holding(self.mask(495, 420, 560, 505), self.two(left=(510.0, 500.0))), (True, True))
+
+    def test_a_paddle_hidden_for_a_few_frames_is_still_in_the_hand(self):
+        k = np.stack([self.two()] * 30); m = np.stack([self.mask(495, 420, 560, 505)] * 30); m[10:18] = False
+        h = PS.holders(m, k); self.assertTrue(all(x == (False, True) for x in h))
+
+    def test_a_paddle_gone_for_long_is_not_assumed_held(self):
+        k = np.stack([self.two()] * 60); m = np.stack([self.mask(495, 420, 560, 505)] * 60); m[5:] = False
+        h = PS.holders(m, k); self.assertEqual(h[10], (False, True)); self.assertEqual(h[40], (False, False))
+
+    def test_one_stray_frame_does_not_switch_hands(self):
+        k = np.stack([self.two()] * 9); m = np.stack([self.mask(495, 420, 560, 505)] * 9); m[4] = self.mask(240, 420, 305, 505)
+        self.assertEqual(PS.holders(m, k)[4], (False, True))
