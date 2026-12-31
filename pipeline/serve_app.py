@@ -37,6 +37,10 @@ app = modal.App("groundies-serve" + SUF)
 gpu_image = modal.Image.from_id("im-GHBOduN3PKspoJMSJJFHxN").pip_install("fastapi[standard]==0.115.6")
 web_image = (modal.Image.debian_slim(python_version="3.11").apt_install("ffmpeg")
              .pip_install("fastapi[standard]==0.115.6", "numpy>=2.0,<3", "opencv-python-headless==5.0.0.93", "scipy>=1.14"))   # OpenCV pinned to the version the ball tracker was developed on: its results shift between versions
+# The studio reel is drawn by Blender (as a Python module) on a GPU. Its own image: nothing else needs Blender.
+studio_image = (modal.Image.debian_slim(python_version="3.13")
+                .apt_install("libx11-6", "libxxf86vm1", "libxfixes3", "libxi6", "libxrender1", "libxkbcommon0", "libsm6", "libgl1", "libegl1", "libgomp1", "ffmpeg", "fonts-inter", "fonts-dejavu-core")
+                .pip_install("bpy==5.3.1", "numpy>=2.0,<3", "pillow>=11", "fastapi[standard]==0.115.6"))
 models = modal.Volume.from_name("groundies-models")
 data = modal.Volume.from_name("groundies-data")
 access = modal.Secret.from_name("groundies-access" + SUF)
@@ -679,7 +683,7 @@ def web():
                         try:
                             for hk in range(STUDY_HITS_MAX):     # a clip can hold several hits (a rally at one player): a study of each
                                 r = subprocess.run([sys.executable, f"{CODE_DIR}/study.py", f"{wd}/study_part.mp4", scratch], capture_output=True, text=True,
-                                                   env=dict(env, STUDY_HIT=str(hk), STUDY_EXPORT=f"{wd}/scene_{hk}.bin"), cwd="/tmp", timeout=STUDY_LIMIT)
+                                                   env=dict(env, STUDY_HIT=str(hk), STUDY_EXPORT=f"{wd}/scene_{hk}.bin", STUDY_FIT=f"{wd}/fit_{hk}.bin"), cwd="/tmp", timeout=STUDY_LIMIT)
                                 if r.returncode == 0 and os.path.exists(f"{wd}/study_part.mp4"):
                                     os.replace(f"{wd}/study_part.mp4", f"{wd}/study.mp4" if hk == 0 else f"{wd}/study_{hk}.mp4")
                                     try:
@@ -782,6 +786,46 @@ def web():
         if not 0 <= n < len(names) or not re.fullmatch(r"(w\d+/)?scene_\d+\.bin", names[n]) or not os.path.exists(f"{JOBS}/{job}/{names[n]}"):
             raise HTTPException(404, "No such swing")
         return FileResponse(f"{JOBS}/{job}/{names[n]}", media_type="application/octet-stream")
+
+    def _studio_paths(job, n):
+        try:
+            names = json.load(open(f"{JOBS}/{job}/scenes.json"))
+        except (OSError, ValueError):
+            raise HTTPException(404, "Not ready")
+        if not 0 <= n < len(names) or not re.fullmatch(r"(w\d+/)?scene_\d+\.bin", names[n]):
+            raise HTTPException(404, "No such swing")
+        return f"{JOBS}/{job}/studio_{n}.json", f"{JOBS}/{job}/studio_{n}.mp4"
+
+    @api.post("/api/studio/{job}/{n}")
+    def studio_start(job: str, n: int, x_access_code: str = Header(None)):
+        """Ask for the studio reel of one swing (the standard athletic body, clothed, with a paddle model). It is drawn
+        on a GPU only when asked for, because it costs GPU time. Returns its status; asking again while it runs is safe."""
+        need(job, x_access_code); _reload()
+        sp, vp = _studio_paths(job, n)
+        try:
+            st = json.load(open(sp))
+        except (OSError, ValueError):
+            st = None
+        if st and (st.get("state") == "done" and os.path.exists(vp) or st.get("state") == "rendering" and time.time() - st.get("updated", 0) < 120):
+            return st
+        far = _urls()[1].replace("-analyze.", "-studio.")
+        r = _call(f"{far}/render/{job}/{n}", timeout=120)
+        if not r:
+            raise HTTPException(503, "The studio could not be started. Try again in a minute.")
+        return r
+
+    @api.get("/api/studio/{job}/{n}")
+    def studio_get(job: str, n: int, video: int = 0, x_access_code: str = Header(None)):
+        need(job, x_access_code); _reload()
+        sp, vp = _studio_paths(job, n)
+        if video:
+            if not os.path.exists(vp):
+                raise HTTPException(404, "Not ready")
+            return FileResponse(vp, media_type="video/mp4", filename="groundies-studio-reel.mp4")
+        try:
+            return json.load(open(sp))
+        except (OSError, ValueError):
+            return {"state": "none"}
 
     @api.get("/api/study/{job}")
     def study(job: str, x_access_code: str = Header(None)):
@@ -914,7 +958,7 @@ def analyze():
         if os.path.exists(f"{scratch}/game_scene.npz"):
             try:
                 r = subprocess.run([sys.executable, f"{CODE_DIR}/study.py", f"{d}/study.mp4", scratch], capture_output=True, text=True,
-                                   env=dict(env, STUDY_HIT="0", STUDY_EXPORT=f"{d}/scene_0.bin"), cwd="/tmp", timeout=STUDY_LIMIT)
+                                   env=dict(env, STUDY_HIT="0", STUDY_EXPORT=f"{d}/scene_0.bin", STUDY_FIT=f"{d}/fit_0.bin"), cwd="/tmp", timeout=STUDY_LIMIT)
                 has_study = r.returncode == 0 and os.path.exists(f"{d}/study.mp4")
                 if os.path.exists(f"{d}/scene_0.bin"):
                     scenes = ["scene_0.bin"]; json.dump(scenes, open(f"{d}/scenes.json", "w"))
@@ -1031,5 +1075,101 @@ def worker():
         if fault:
             return {"state": "error", "seconds": 0}
         return {"state": "ok" if os.path.exists(f"{wd}/shot.npz") else "skip", "seconds": round(seconds, 1)}
+
+    return api
+
+
+STUDIO_BEFORE, STUDIO_AFTER = 24, 18        # video frames of the swing kept either side of contact
+STUDIO_SUB, STUDIO_FPS = 4, 60              # four drawn frames per video frame at 60 a second: half speed, smooth
+
+
+@app.function(image=studio_image, gpu=["A10G", "L4", "L40S"], cpu=2, memory=8192, volumes={"/data": data}, secrets=[access, stage],
+              timeout=3000, max_containers=2, scaledown_window=60, restrict_modal_access=True)
+@modal.concurrent(max_inputs=8)
+@modal.asgi_app()
+def studio():
+    import json, re, shutil, subprocess, sys, threading, time
+    from fastapi import FastAPI, Header, HTTPException
+
+    api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    busy = threading.Lock()
+
+    @api.get("/alive")
+    def alive(x_access_code: str = Header(None)):
+        if not _check(x_access_code):
+            raise HTTPException(401, "Wrong access code")
+        return {"ok": True}
+
+    def put(sp, **kw):
+        try:
+            st = json.load(open(sp))
+        except (OSError, ValueError):
+            st = {}
+        st.update(kw, updated=time.time()); tmp = sp + ".tmp"; json.dump(st, open(tmp, "w")); os.replace(tmp, sp)
+        with _LOCK:
+            data.commit()
+        return st
+
+    def work(job, n, name, sp, vp, me):
+        d = f"{JOBS}/{job}"; out = f"/tmp/studio_{job}_{n}"; t0 = time.time()
+        try:
+            shutil.rmtree(out, ignore_errors=True)
+            fit = f"{d}/{name.replace('scene_', 'fit_')}"; src = fit if os.path.exists(fit) else f"{d}/{name}"
+            b = open(src, "rb").read(4096 * 64); hn = int.from_bytes(b[:4], "little")
+            head = json.loads(open(src, "rb").read(4 + hn)[4:]); hit = int(head["hit"]); F = int(head["frames"])
+            f0, f1 = max(0, hit - STUDIO_BEFORE) * STUDIO_SUB, min(F - 1, hit + STUDIO_AFTER) * STUDIO_SUB
+            total = f1 - f0 + 1; put(sp, state="rendering", done=0, total=total, fit=src == fit, started=t0, error=None)
+            env = dict(os.environ, STUDIO_SUB=str(STUDIO_SUB))
+            p = subprocess.Popen([sys.executable, f"{CODE_DIR}/studio.py", src, f"{CODE_DIR}/fit_garments.npz", out, str(f0), str(f1)],
+                                 stdout=subprocess.DEVNULL, stderr=open(f"{out}.log", "w"), env=env, cwd="/tmp")
+            while p.poll() is None:
+                time.sleep(10)
+                put(sp, done=len([x for x in os.listdir(out) if x.endswith(".png")]) if os.path.isdir(out) else 0)
+                _call(f"{me}/alive", method="GET", timeout=20)          # keeps this container up while it draws
+                if time.time() - t0 > 2400:
+                    p.kill(); raise RuntimeError("the reel took more than 40 minutes and was stopped")
+            if p.returncode != 0:
+                raise RuntimeError("drawing failed: " + open(f"{out}.log").read()[-600:])
+            meta = json.load(open(f"{out}/meta_{f0:05d}.json"))
+            meta["first_all"] = f0; meta["paddle_carried_out"] = [k for i in meta.get("paddle_carried", []) for k in range(i * STUDIO_SUB, (i + 1) * STUDIO_SUB)]
+            ev = None
+            try:
+                hits = [e for e in json.load(open(f"{d}/shots.json")).get("events", []) if e.get("event") == "hit"]
+                ev = hits[n] if n < len(hits) else None
+            except Exception:
+                pass
+            if CODE_DIR not in sys.path:
+                sys.path.insert(0, CODE_DIR)
+            import studio_post
+            info = studio_post.compose(out, vp + ".part.mp4", ev, meta, fps=STUDIO_FPS)
+            os.replace(vp + ".part.mp4", vp)
+            put(sp, state="done", done=total, seconds=round(time.time() - t0), device=meta.get("device"), info=info,
+                paddle_carried=len(meta.get("paddle_carried", [])), ball_note=meta.get("ball_note"))
+        except Exception as e:
+            put(sp, state="failed", error=f"{type(e).__name__}: {e}"[-900:], seconds=round(time.time() - t0))
+        finally:
+            shutil.rmtree(out, ignore_errors=True)
+            busy.release()
+
+    @api.post("/render/{job}/{n}")
+    def render(job: str, n: int, x_access_code: str = Header(None)):
+        if not _check(x_access_code):
+            raise HTTPException(401, "Wrong access code")
+        if not re.fullmatch(r"[0-9a-f]{16}", job):
+            raise HTTPException(404, "No such video")
+        _reload()
+        try:
+            names = json.load(open(f"{JOBS}/{job}/scenes.json"))
+        except (OSError, ValueError):
+            raise HTTPException(404, "Not ready")
+        if not 0 <= n < len(names) or not re.fullmatch(r"(w\d+/)?scene_\d+\.bin", names[n]) or not os.path.exists(f"{JOBS}/{job}/{names[n]}"):
+            raise HTTPException(404, "No such swing")
+        sp, vp = f"{JOBS}/{job}/studio_{n}.json", f"{JOBS}/{job}/studio_{n}.mp4"
+        if not busy.acquire(blocking=False):
+            return {"state": "busy"}
+        me = _urls()[1].replace("-analyze.", "-studio.")
+        st = put(sp, state="rendering", done=0, total=0, error=None)
+        threading.Thread(target=work, args=(job, n, names[n], sp, vp, me), daemon=True).start()
+        return st
 
     return api

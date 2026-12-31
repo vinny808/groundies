@@ -125,6 +125,9 @@
       <div class="wheel" id="vWheel" role="slider" tabindex="0" aria-label="Drag to move through the swing"><div class="mark"></div></div>
       <div class="stepper speeds" id="vViews"><button class="ghost" data-v="front">Front</button><button class="ghost" data-v="side">Side</button><button class="ghost" data-v="back">Back</button><button class="ghost" data-v="top">Top</button><button class="ghost" data-v="hand">Hand</button></div>
       <div id="vMsg" class="msg dim">Drag to turn. Pinch or scroll to zoom. Two fingers to slide.</div>
+      <button class="ghost" id="reelBtn">Make a studio reel of this swing</button>
+      <div id="reelMsg" class="msg dim">A clean, shareable version: a fit model in your pose, with the paddle and ball. Takes a few minutes of GPU time.</div>
+      <video id="reelVid" class="hidden" controls playsinline loop style="width:100%; border-radius:10px; margin-top:10px; background:#07101f"></video>
     </div>
     <video id="result" controls playsinline loop></video>
     <div id="stepper">
@@ -671,6 +674,38 @@ $("save").onclick = async () => {                    // the share sheet is how a
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
   $("saveMsg").textContent = "Downloading. On iPhone, look in the Files app under Downloads.";
 };
+// Studio reel: drawn only when asked for. One request starts it; the page then asks how it is going.
+const REEL = { t:null, job:null, k:-1 };
+function reelStop() { clearTimeout(REEL.t); REEL.t = null; }
+async function reelShow(job, k) {
+  const r = await fetch("api/studio/" + job + "/" + k + "?video=1", { headers:H() });
+  if (!r.ok) { $("reelMsg").textContent = "The reel is ready but could not be loaded. Tap the button to try again."; return; }
+  const v = $("reelVid"); if (v.src) URL.revokeObjectURL(v.src); v.src = URL.createObjectURL(await r.blob()); show("reelVid"); v.play().catch(() => {});
+}
+async function reelPoll(job, k) {
+  if (REEL.job !== job || REEL.k !== k) return;
+  let s = null;
+  try { const r = await fetch("api/studio/" + job + "/" + k, { headers:H() }); if (r.ok) s = await r.json(); } catch(e) {}
+  if (s && s.state === "done") {
+    const i = s.info || {};
+    $("reelMsg").textContent = "Studio reel ready (" + (s.seconds || "?") + " s of GPU time)." + (s.fit === false ? " This clip was analysed before the fit model existed, so it shows the player's own build." : "")
+      + (i.note ? " " + i.note + "." : "") + (s.ball_note && s.ball_note.indexOf("no ball") !== 0 ? " The ball's distance from the camera is estimated." : "");
+    $("reelBtn").disabled = false; return reelShow(job, k);
+  }
+  if (s && s.state === "failed") { $("reelMsg").textContent = "The reel could not be made: " + (s.error || "unknown error"); $("reelBtn").disabled = false; return; }
+  if (s && s.state === "rendering") $("reelMsg").textContent = s.total ? "Drawing the reel: frame " + (s.done || 0) + " of " + s.total + "…" : "Starting the studio GPU…";
+  REEL.t = setTimeout(() => reelPoll(job, k), 5000);
+}
+$("reelBtn").onclick = async () => {
+  const job = cur, k = V3.k || 0; reelStop(); REEL.job = job; REEL.k = k; show("reelVid", false);
+  $("reelBtn").disabled = true; $("reelMsg").textContent = "Starting the studio GPU…";
+  try {
+    const r = await fetch("api/studio/" + job + "/" + k, { method:"POST", headers:H() });
+    if (!r.ok) { $("reelMsg").textContent = "The studio could not be started. Try again in a minute."; $("reelBtn").disabled = false; return; }
+  } catch(e) { $("reelMsg").textContent = "No connection. Try again."; $("reelBtn").disabled = false; return; }
+  reelPoll(job, k);
+};
+
 $("again").onclick = () => { store.del("g_job"); $("result").pause(); show("resCard", false); show("pickCard"); show("trim", false); $("file").value = ""; library(); };
 
 // Angle curves through the swing, and a readout that follows the frame wheel.

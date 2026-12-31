@@ -189,11 +189,14 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
     if "est" not in _M:
         model, mcfg = load_sam_3d_body("/models/sam-3d-body-dinov3/model.ckpt", device=torch.device("cuda"),
                                        mhr_path="/models/sam-3d-body-dinov3/assets/mhr_model.pt")
+        _M["mdl"] = model
         _M["est"] = SAM3DBodyEstimator(sam_3d_body_model=model, model_cfg=mcfg, human_detector=None,
                                        human_segmentor=None, fov_estimator=None)
     est = _M["est"]
     keys = ["pred_vertices", "pred_cam_t", "pred_keypoints_3d", "pred_keypoints_2d", "focal_length"]
     acc = {k: [[] for _ in range(P)] for k in keys}
+    fit_acc = [[] for _ in range(P)]                     # the same pose on one standard athletic body (fitbody.py)
+    import fitbody
     t0 = time.time()
     for i, fr in enumerate(frames):
         res = est.process_one_image(cv2.cvtColor(fr, cv2.COLOR_BGR2RGB), bboxes=boxes[:, i])
@@ -201,6 +204,11 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
             r = res[p] if p < len(res) else None
             for k in keys:
                 acc[k][p].append(np.asarray(r[k], np.float32) if r is not None else acc[k][p][-1])
+            if not scout:
+                try:
+                    fit_acc[p].append(fitbody.fit_vertices(_M["mdl"].head_pose, r) if r is not None else fit_acc[p][-1])
+                except Exception as e:                   # the studio look is an extra: never lose a clip over it
+                    out.setdefault("fit_error", f"{type(e).__name__}: {e}"[:300])
     out["body_secs"] = round(time.time() - t0, 1)
     out["body_secs_per_player_frame"] = round((time.time() - t0) / (T * P), 3)
     faces = np.asarray(est.faces)
@@ -263,6 +271,8 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
     np.savez_compressed(
         f"{clip_dir}/out/shot.npz", faces=faces, boxes=boxes, masks=np.packbits(masks, axis=-1),
         mshape=np.array(masks.shape), WH=np.array([W, H]),
+        **({"fit_vertices": np.stack([np.stack(fit_acc[p]) for p in range(P)]).astype(np.float16)}
+           if all(len(fit_acc[p]) == T for p in range(P)) and T else {}),
         **{k: np.stack([np.stack(acc[k][p]) for p in range(P)]).astype(np.float16 if k == "pred_vertices" else np.float32)
            for k in keys})
     out["npz_mb"] = round(os.path.getsize(f"{clip_dir}/out/shot.npz") / 1e6, 1)

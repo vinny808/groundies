@@ -127,6 +127,7 @@ def prep():
              **{f'Kc{p}':K[p].astype(np.float32) for p in range(P)},
              **{f'K2{p}':Z['pred_keypoints_2d'][p].astype(np.float32) for p in range(P)})
     np.save(TMP+'/gs_V.npy',V.astype(np.float32)); np.save(TMP+'/gs_Vw.npy',Vw.astype(np.float32)); np.save(TMP+'/gs_masks.npy',masks)
+    if 'fit_vertices' in Z.files: np.save(TMP+'/gs_Fw.npy',tw(Z['fit_vertices'].astype(np.float32)+cam_s[:,:,None,:]).astype(np.float32))   # the standard athletic body in the same pose and place (studio reel)
     cap=cv2.VideoCapture(CLIP); os.makedirs(TMP+'/gfr',exist_ok=True)
     for i in range(T):
         ok,fr=cap.read(); cv2.imwrite(f'{TMP}/gfr/{i:04d}.png',fr)
