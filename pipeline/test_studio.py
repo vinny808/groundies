@@ -53,11 +53,6 @@ class Ball(unittest.TestCase):
         f = studio.fill_gaps(b)
         self.assertEqual(f[1], [1.0, 0.0, 0.0]); self.assertIsNone(f[4]); self.assertIsNone(f[9])
 
-    def test_forty_holes_none_touching(self):
-        c = studio.hole_centres(); self.assertEqual(c.shape, (40, 3)); self.assertTrue(np.allclose(np.linalg.norm(c, axis=1), 1))
-        d = np.linalg.norm(c[:, None] - c[None], axis=2) + np.eye(40) * 9
-        self.assertGreater(d.min() * studio.BALL_R, 2 * studio.BALL_R * 0.135 * 1.2)       # centres further apart than two hole widths
-
 
 class Kit(unittest.TestCase):
     def test_garments_file_matches_the_body_model(self):

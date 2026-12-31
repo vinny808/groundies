@@ -117,51 +117,12 @@ def fill_gaps(balls, most=4):
 
 
 BALL_R = 0.037                                               # an outdoor pickleball is 74 mm across
-BALL_HOLES = 40
-
-
-def hole_centres(n=BALL_HOLES):
-    """Evenly spread unit directions for the holes (a golden-angle spiral: no two close together)."""
-    k = np.arange(n) + 0.5; z = 1 - 2 * k / n; r = np.sqrt(1 - z * z); t = k * math.pi * (3 - math.sqrt(5))
-    return np.stack([r * np.cos(t), r * np.sin(t), z], 1)
 
 
 def ball_model(bpy, sc, mat):
-    """A pickleball: a thin hollow shell with forty round holes cut through it, so light and the dark inside show.
-    If the cutting fails on this Blender, the holes are drawn as dark discs set into a solid ball instead."""
-    from mathutils import Vector
-    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=5, radius=BALL_R); ball = bpy.context.object; ball.name = "ball"
-    bpy.ops.object.shade_smooth()
-    yellow = mat("ball", BALL, 0.48, emit=0.05); inside = mat("ball_in", (0.10, 0.12, 0.01), 0.8)
-    ball.data.materials.append(yellow); ball.data.materials.append(inside)
-    cutters = []
-    for c in hole_centres():
-        bpy.ops.mesh.primitive_cylinder_add(vertices=20, radius=BALL_R * 0.135, depth=BALL_R * 0.9, location=(Vector(c.tolist()) * BALL_R).to_tuple())
-        o = bpy.context.object; o.rotation_euler = Vector(c.tolist()).to_track_quat("Z", "Y").to_euler(); cutters.append(o)
-    try:
-        bpy.ops.object.select_all(action="DESELECT")
-        for o in cutters: o.select_set(True)
-        bpy.context.view_layer.objects.active = cutters[0]; bpy.ops.object.join(); cut = bpy.context.object
-        so = ball.modifiers.new("shell", "SOLIDIFY"); so.thickness = BALL_R * 0.11; so.offset = -1; so.material_offset = 0; so.use_rim = True
-        bo = ball.modifiers.new("holes", "BOOLEAN"); bo.operation = "DIFFERENCE"; bo.object = cut
-        try: bo.solver = "EXACT"
-        except Exception: pass
-        bpy.context.view_layer.objects.active = ball
-        bpy.ops.object.modifier_apply(modifier="shell"); bpy.ops.object.modifier_apply(modifier="holes")
-        bpy.data.objects.remove(cut, do_unlink=True)
-        me = ball.data; cs = np.array([p.center[:] for p in me.polygons]); ns = np.array([p.normal[:] for p in me.polygons])
-        inner = (np.linalg.norm(cs, axis=1) < BALL_R * 0.955) | ((ns * cs).sum(1) < 0)       # the inside wall and the holes' own walls
-        for p, i in zip(me.polygons, inner): p.material_index = 1 if i else 0
-        if len(me.polygons) < 2000 or not inner.any():
-            raise RuntimeError("holes were not cut")
-        bv = ball.modifiers.new("b", "BEVEL"); bv.width = BALL_R * 0.012; bv.segments = 2; bv.limit_method = "ANGLE"
-    except Exception:
-        for o in list(bpy.data.objects):
-            if o.name.startswith("Cylinder"): bpy.data.objects.remove(o, do_unlink=True)
-        for m_ in list(ball.modifiers): ball.modifiers.remove(m_)
-        for c in hole_centres():
-            bpy.ops.mesh.primitive_cylinder_add(vertices=20, radius=BALL_R * 0.135, depth=BALL_R * 0.04, location=(Vector(c.tolist()) * BALL_R * 0.995).to_tuple())
-            o = bpy.context.object; o.rotation_euler = Vector(c.tolist()).to_track_quat("Z", "Y").to_euler(); o.data.materials.append(mat("hole", (0.02, 0.025, 0.0), 0.9)); o.parent = ball
+    """A plain smooth ball in the bright yellow-green of a pickleball, glowing a little so it stands clear of the dark court."""
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=4, radius=BALL_R); ball = bpy.context.object; ball.name = "ball"
+    bpy.ops.object.shade_smooth(); ball.data.materials.append(mat("ball", BALL, 0.48, emit=0.05))
     return ball
 
 
@@ -325,7 +286,6 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
         i0 = int(math.floor(t[k])); i1 = min(F - 1, i0 + 1); fr = float(t[k] - i0)
         if balls[i0] is not None and balls[i1] is not None:
             bp = bl(np.array(balls[i0]) * (1 - fr) + np.array(balls[i1]) * fr); bp[2] = max(BALL_R, bp[2] - floor); ball.location = bp.tolist(); show_ball(True)
-            ball.rotation_euler = (0.35 + 0.9 * t[k] * 0.12, 0.2, 0.5 + t[k] * 0.12)      # a slow turn so the holes read as holes; the real spin is not measured
         else:
             show_ball(False)
         sc.render.filepath = f"{out_dir}/f{k:05d}.png"; bpy.ops.render.render(write_still=True)
