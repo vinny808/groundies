@@ -34,7 +34,7 @@ SUF = f"-{STAGE}" if STAGE else ""
 
 app = modal.App("groundies-serve" + SUF)
 
-gpu_image = modal.Image.from_id("im-GHBOduN3PKspoJMSJJFHxN").pip_install("fastapi[standard]==0.115.6")
+gpu_image = modal.Image.from_id("im-GHBOduN3PKspoJMSJJFHxN").pip_install("fastapi[standard]==0.115.6", "transformers==4.46.3")   # transformers: the paddle-in-hand detector (paddle_seed.py); its weights are kept on the models Volume
 web_image = (modal.Image.debian_slim(python_version="3.11").apt_install("ffmpeg")
              .pip_install("fastapi[standard]==0.115.6", "numpy>=2.0,<3", "opencv-python-headless==5.0.0.93", "scipy>=1.14"))   # OpenCV pinned to the version the ball tracker was developed on: its results shift between versions
 # The studio reel is drawn by Blender (as a Python module) on a GPU. Its own image: nothing else needs Blender.
