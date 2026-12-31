@@ -26,8 +26,8 @@ def readouts(e):
         return out
     if e.get("speed_mph") is not None:
         out.append(("Ball speed", f"{round(float(e['speed_mph']))} mph"))
-    elif e.get("hand_speed_mph") is not None and e.get("hand_speed_is_real"):
-        out.append(("Hand speed", f"{round(float(e['hand_speed_mph']))} mph"))
+    elif e.get("peak_hand_speed_mph") is not None and e.get("hand_speed_is_real") and float(e["peak_hand_speed_mph"]) >= 8:
+        out.append(("Peak hand speed", f"{round(float(e['peak_hand_speed_mph']))} mph"))      # below a brisk walk it is noise, not a swing speed
     side = "right" if (e.get("arm_hand") or e.get("hand")) != "left" else "left"       # the knee on the hitting side
     k = e.get(f"knee_{side}_deg")
     if k is not None and e.get("knee_confidence", "ok") == "ok":

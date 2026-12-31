@@ -16,9 +16,9 @@ import numpy as np
 
 SUB = int(os.environ.get("STUDIO_SUB", "2"))                 # output frames per video frame (2 = half speed at the same fps)
 RES = [int(v) for v in os.environ.get("STUDIO_RES", "1080x1920").split("x")]
-SAMPLES = int(os.environ.get("STUDIO_SAMPLES", "48"))
+SAMPLES = int(os.environ.get("STUDIO_SAMPLES", "28"))
 COBALT = (0.045, 0.15, 0.52); KIT = (0.86, 0.85, 0.80); SHORTS = (0.012, 0.02, 0.05); SOLE = (1.0, 0.45, 0.08)
-COURT = (0.004, 0.016, 0.058); APRON = (0.012, 0.035, 0.085); LINE = (0.9, 0.9, 0.86); BALL = (0.72, 0.85, 0.06)
+COURT = (0.012, 0.05, 0.17); APRON = (0.012, 0.035, 0.085); LINE = (0.9, 0.9, 0.86); BALL = (0.55, 0.78, 0.02)
 HAND_R, HAND_L = (41, 65), (77, 101)                        # main-joint ranges of the right and left hand
 PADDLE_C = 0.235                                             # grip point to the middle of the face, metres (as in study.paddle_tris)
 
@@ -105,6 +105,66 @@ def view_azimuth(pose, V, hit):
     return math.degrees(math.atan2(side[0], -side[1]))
 
 
+def fill_gaps(balls, most=4):
+    """The tracker loses the ball for a frame or two, most often right at the paddle. Gaps of up to `most` frames
+    between two sightings are joined by a straight line, so the ball does not blink; longer gaps stay empty."""
+    out = list(balls); seen = [i for i, b in enumerate(out) if b is not None]
+    for a_, b_ in zip(seen[:-1], seen[1:]):
+        if 1 < b_ - a_ <= most + 1:
+            for i in range(a_ + 1, b_):
+                f = (i - a_) / (b_ - a_); out[i] = [float(p * (1 - f) + q * f) for p, q in zip(out[a_], out[b_])]
+    return out
+
+
+BALL_R = 0.037                                               # an outdoor pickleball is 74 mm across
+BALL_HOLES = 40
+
+
+def hole_centres(n=BALL_HOLES):
+    """Evenly spread unit directions for the holes (a golden-angle spiral: no two close together)."""
+    k = np.arange(n) + 0.5; z = 1 - 2 * k / n; r = np.sqrt(1 - z * z); t = k * math.pi * (3 - math.sqrt(5))
+    return np.stack([r * np.cos(t), r * np.sin(t), z], 1)
+
+
+def ball_model(bpy, sc, mat):
+    """A pickleball: a thin hollow shell with forty round holes cut through it, so light and the dark inside show.
+    If the cutting fails on this Blender, the holes are drawn as dark discs set into a solid ball instead."""
+    from mathutils import Vector
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=5, radius=BALL_R); ball = bpy.context.object; ball.name = "ball"
+    bpy.ops.object.shade_smooth()
+    yellow = mat("ball", BALL, 0.48, emit=0.05); inside = mat("ball_in", (0.10, 0.12, 0.01), 0.8)
+    ball.data.materials.append(yellow); ball.data.materials.append(inside)
+    cutters = []
+    for c in hole_centres():
+        bpy.ops.mesh.primitive_cylinder_add(vertices=20, radius=BALL_R * 0.135, depth=BALL_R * 0.9, location=(Vector(c.tolist()) * BALL_R).to_tuple())
+        o = bpy.context.object; o.rotation_euler = Vector(c.tolist()).to_track_quat("Z", "Y").to_euler(); cutters.append(o)
+    try:
+        bpy.ops.object.select_all(action="DESELECT")
+        for o in cutters: o.select_set(True)
+        bpy.context.view_layer.objects.active = cutters[0]; bpy.ops.object.join(); cut = bpy.context.object
+        so = ball.modifiers.new("shell", "SOLIDIFY"); so.thickness = BALL_R * 0.11; so.offset = -1; so.material_offset = 0; so.use_rim = True
+        bo = ball.modifiers.new("holes", "BOOLEAN"); bo.operation = "DIFFERENCE"; bo.object = cut
+        try: bo.solver = "EXACT"
+        except Exception: pass
+        bpy.context.view_layer.objects.active = ball
+        bpy.ops.object.modifier_apply(modifier="shell"); bpy.ops.object.modifier_apply(modifier="holes")
+        bpy.data.objects.remove(cut, do_unlink=True)
+        me = ball.data; cs = np.array([p.center[:] for p in me.polygons]); ns = np.array([p.normal[:] for p in me.polygons])
+        inner = (np.linalg.norm(cs, axis=1) < BALL_R * 0.955) | ((ns * cs).sum(1) < 0)       # the inside wall and the holes' own walls
+        for p, i in zip(me.polygons, inner): p.material_index = 1 if i else 0
+        if len(me.polygons) < 2000 or not inner.any():
+            raise RuntimeError("holes were not cut")
+        bv = ball.modifiers.new("b", "BEVEL"); bv.width = BALL_R * 0.012; bv.segments = 2; bv.limit_method = "ANGLE"
+    except Exception:
+        for o in list(bpy.data.objects):
+            if o.name.startswith("Cylinder"): bpy.data.objects.remove(o, do_unlink=True)
+        for m_ in list(ball.modifiers): ball.modifiers.remove(m_)
+        for c in hole_centres():
+            bpy.ops.mesh.primitive_cylinder_add(vertices=20, radius=BALL_R * 0.135, depth=BALL_R * 0.04, location=(Vector(c.tolist()) * BALL_R * 0.995).to_tuple())
+            o = bpy.context.object; o.rotation_euler = Vector(c.tolist()).to_track_quat("Z", "Y").to_euler(); o.data.materials.append(mat("hole", (0.02, 0.025, 0.0), 0.9)); o.parent = ball
+    return ball
+
+
 def build(scene_path, garments_path, out_dir, first=None, last=None):
     import bpy
     from mathutils import Matrix, Vector
@@ -168,7 +228,6 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
     nt.links.new(col, pb.inputs["Base Color"]); nt.links.new(rough, pb.inputs["Roughness"])
     if "Sheen Weight" in pb.inputs: pb.inputs["Sheen Weight"].default_value = 0.25
     me.materials.append(m)
-    sub = body.modifiers.new("s", "SUBSURF"); sub.levels = 1; sub.render_levels = 1
 
     # paddle: a real shape, built once and moved as one object
     pad = None
@@ -188,8 +247,7 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
                  slab("cap", 0.036, 0.016, 0.031, -0.022, mat("cap", KIT, 0.5), 2.4)]
         for o in parts:
             o.parent = pad
-    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.037, segments=48, ring_count=24); ball = bpy.context.object; bpy.ops.object.shade_smooth()
-    ball.data.materials.append(mat("ball", BALL, 0.55, emit=0.15))
+    ball = ball_model(bpy, sc, mat)
 
     # court: a lit playing surface with lines, a darker apron beyond, dark backdrop
     c0 = bl(V[hit]).mean(0); c0[2] = 0
@@ -216,18 +274,27 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
     cam.location = aim + Vector((math.sin(a) * dist, -math.cos(a) * dist, 0.30)); top = z_hi
     cam.rotation_euler = (aim - cam.location).to_track_quat("-Z", "Y").to_euler()
     r3 = Matrix.Rotation(a, 3, "Z")
-    def light(loc, e, size, colour=(1, 1, 1)):
+    figure = bpy.data.collections.new("figure")                 # what the rim lights fall on: the player, paddle and ball, not the court
+    for o in [body, ball] + list(ball.children) + ([] if pad is None else list(pad.children)):
+        figure.objects.link(o)
+
+    def light(loc, e, size, colour=(1, 1, 1), only_figure=False):
         l = bpy.data.lights.new("l", "AREA"); l.energy = e; l.size = size; l.color = colour
         ob = bpy.data.objects.new("l", l); sc.collection.objects.link(ob); ob.location = ctr + (r3 @ Vector(loc))
         ob.rotation_euler = (ctr - ob.location).to_track_quat("-Z", "Y").to_euler()
+        if only_figure:
+            try: ob.light_linking.receiver_collection = figure
+            except Exception: pass
     light((-2.6, -3.6, 3.4), 520, 3.2, (1.0, 0.97, 0.92))          # key
-    light((3.6, -2.4, 1.4), 170, 4.5, (0.75, 0.86, 1.0))           # fill
-    light((2.4, 3.8, 2.6), 950, 1.6, (0.8, 0.9, 1.0))              # rim, camera right
-    light((-2.8, 3.4, 2.2), 800, 1.6, (0.8, 0.9, 1.0))             # rim, camera left: the outline that lifts blue off dark
+    light((3.6, -2.4, 1.4), 170, 4.5, (0.75, 0.86, 1.0), True)           # fill
+    light((2.4, 3.8, 2.6), 950, 1.6, (0.8, 0.9, 1.0), True)              # rim, camera right
+    light((-2.8, 3.4, 2.2), 800, 1.6, (0.8, 0.9, 1.0), True)             # rim, camera left: the outline that lifts blue off dark
     light((0.0, 0.5, 6.0), 70, 7.0, (0.85, 0.92, 1.0))            # court wash
     w = bpy.data.worlds.new("w"); sc.world = w; w.use_nodes = True; w.node_tree.nodes["Background"].inputs[0].default_value = (0.006, 0.012, 0.03, 1)
 
     sc.render.engine = "CYCLES"; sc.cycles.samples = SAMPLES; sc.cycles.use_denoising = True
+    sc.cycles.use_adaptive_sampling = True; sc.cycles.adaptive_threshold = 0.03; sc.cycles.max_bounces = 4; sc.cycles.diffuse_bounces = 2; sc.cycles.glossy_bounces = 2
+    sc.render.use_persistent_data = True                      # lights, court and paddle are built once, not for every frame
     used = "CPU"
     try:
         pr = bpy.context.preferences.addons["cycles"].preferences
@@ -245,7 +312,10 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
     sc.render.resolution_x, sc.render.resolution_y = RES; sc.render.image_settings.file_format = "PNG"
     sc.view_settings.view_transform = "AgX"; sc.view_settings.look = "AgX - Medium High Contrast"
     os.makedirs(out_dir, exist_ok=True)
-    balls = h.get("ball") or [None] * F
+    balls = fill_gaps(h.get("ball") or [None] * F)
+    def show_ball(on):
+        ball.hide_render = not on
+        for o in ball.children: o.hide_render = not on
     for k in range(first, last + 1):
         X = bl(dressed(catmull(V, t[k:k + 1])[0])); X[:, 2] -= floor
         me.vertices.foreach_set("co", X.reshape(-1)); me.update()
@@ -254,9 +324,10 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
             sd = np.cross(ax, nn); R = Matrix(np.stack([sd, ax, nn], 1).tolist()).to_4x4(); pad.matrix_world = Matrix.Translation(Vector(Gp.tolist())) @ R
         i0 = int(math.floor(t[k])); i1 = min(F - 1, i0 + 1); fr = float(t[k] - i0)
         if balls[i0] is not None and balls[i1] is not None:
-            bp = bl(np.array(balls[i0]) * (1 - fr) + np.array(balls[i1]) * fr); bp[2] = max(0.037, bp[2] - floor); ball.location = bp.tolist(); ball.hide_render = False
+            bp = bl(np.array(balls[i0]) * (1 - fr) + np.array(balls[i1]) * fr); bp[2] = max(BALL_R, bp[2] - floor); ball.location = bp.tolist(); show_ball(True)
+            ball.rotation_euler = (0.35 + 0.9 * t[k] * 0.12, 0.2, 0.5 + t[k] * 0.12)      # a slow turn so the holes read as holes; the real spin is not measured
         else:
-            ball.hide_render = True
+            show_ball(False)
         sc.render.filepath = f"{out_dir}/f{k:05d}.png"; bpy.ops.render.render(write_still=True)
     meta = dict(frames=n_out, first=first, last=last, sub=SUB, hit_out=hit * SUB, device=used, azimuth=round(az, 1), fit=bool(h.get("fit")),
                 paddle_carried=[int(i) for i in carried], paddle=pose is not None, fps=h.get("fps"), ball_note=h.get("ball_note"))

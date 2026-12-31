@@ -47,6 +47,18 @@ class Paddle(unittest.TestCase):
         self.assertTrue(np.allclose(P[1][1], R @ [1, 0, 0], atol=1e-4))
 
 
+class Ball(unittest.TestCase):
+    def test_short_gaps_in_the_ball_track_are_joined_and_long_ones_left(self):
+        b = [[0, 0, 0], None, [2, 0, 0], None, None, None, None, None, [9, 0, 0], None]
+        f = studio.fill_gaps(b)
+        self.assertEqual(f[1], [1.0, 0.0, 0.0]); self.assertIsNone(f[4]); self.assertIsNone(f[9])
+
+    def test_forty_holes_none_touching(self):
+        c = studio.hole_centres(); self.assertEqual(c.shape, (40, 3)); self.assertTrue(np.allclose(np.linalg.norm(c, axis=1), 1))
+        d = np.linalg.norm(c[:, None] - c[None], axis=2) + np.eye(40) * 9
+        self.assertGreater(d.min() * studio.BALL_R, 2 * studio.BALL_R * 0.135 * 1.2)       # centres further apart than two hole widths
+
+
 class Kit(unittest.TestCase):
     def test_garments_file_matches_the_body_model(self):
         g = np.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fit_garments.npz"))
@@ -77,8 +89,12 @@ class Words(unittest.TestCase):
         self.assertEqual(studio_post.readouts(e), [])
 
     def test_no_ball_speed_is_never_made_up(self):
-        self.assertEqual(studio_post.readouts(dict(speed_mph=None, hand_speed_mph=14, hand_speed_is_real=False)), [])
+        self.assertEqual(studio_post.readouts(dict(speed_mph=None, peak_hand_speed_mph=14, hand_speed_is_real=False)), [])
         self.assertEqual(studio_post.readouts(dict(speed_mph=41.6))[0], ("Ball speed", "42 mph"))
+
+    def test_a_slow_hand_speed_is_not_shown_as_a_swing_speed(self):
+        self.assertEqual(studio_post.readouts(dict(peak_hand_speed_mph=6, hand_speed_is_real=True)), [])
+        self.assertEqual(studio_post.readouts(dict(peak_hand_speed_mph=19.6, hand_speed_is_real=True))[0], ("Peak hand speed", "20 mph"))
 
     def test_a_swing_without_a_shot_name_gets_a_plain_title(self):
         self.assertEqual(studio_post.title_for(dict(shot="swing", wing="forehand")), "Forehand swing")
