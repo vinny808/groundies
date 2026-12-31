@@ -213,6 +213,17 @@ def ball_model(bpy, sc, mat):
     return ball
 
 
+def camera_side_azimuth(eye, body):
+    """The reel camera's direction round the player (degrees, as view_azimuth gives it) that looks from where the
+    real camera stood. eye, body: scene-file points (x right, y up, z away). None if the camera is right overhead.
+    Why: one camera fixes where the paddle is across the picture but barely fixes how far it points towards or away
+    from the camera, so the drawn paddle is right seen from the real camera's side and can look wrong from any other."""
+    d = bl(np.asarray(eye, np.float32)) - bl(np.asarray(body, np.float32)); n = float(np.hypot(d[0], d[1]))
+    if n < 0.3:
+        return None
+    return math.degrees(math.atan2(d[0], -d[1]))
+
+
 def build(scene_path, garments_path, out_dir, first=None, last=None):
     import bpy
     from mathutils import Matrix, Vector
@@ -304,7 +315,8 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
     # court: a lit playing surface with lines, a darker apron beyond, dark backdrop
     c0 = bl(V[hit]).mean(0); c0[2] = 0
     bpy.ops.mesh.primitive_plane_add(size=200, location=(0, 0, -0.004)); bpy.context.object.data.materials.append(mat("apron", APRON, 0.95, spec=0.05))
-    az = view_azimuth(pose, V, hit) + float(os.environ.get("STUDIO_TURN", "32")); a = math.radians(az)
+    az_cam = camera_side_azimuth(h["cam_eye"], V[hit].mean(0)) if h.get("cam_eye") and os.environ.get("STUDIO_VIEW", "camera") == "camera" else None
+    az = az_cam if az_cam is not None else view_azimuth(pose, V, hit) + float(os.environ.get("STUDIO_TURN", "32")); a = math.radians(az)
     rot = Matrix.Rotation(a, 4, "Z")
     bpy.ops.mesh.primitive_plane_add(size=1); ct = bpy.context.object; ct.scale = (9, 14, 1); ct.matrix_world = Matrix.Translation(Vector(c0.tolist())) @ rot @ Matrix.Translation((0, 3.2, 0)) @ Matrix.Scale(1, 4)
     ct.scale = (9, 14, 1); ct.data.materials.append(mat("court", COURT, 0.92, spec=0.08))
@@ -381,7 +393,7 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
         else:
             show_ball(False)
         sc.render.filepath = f"{out_dir}/f{k:05d}.png"; bpy.ops.render.render(write_still=True)
-    meta = dict(frames=n_out, first=first, last=last, sub=SUB, hit_out=hit * SUB, device=used, azimuth=round(az, 1), fit=bool(h.get("fit")),
+    meta = dict(view="from the real camera's side" if az_cam is not None else "chosen by the paddle's side", frames=n_out, first=first, last=last, sub=SUB, hit_out=hit * SUB, device=used, azimuth=round(az, 1), fit=bool(h.get("fit")),
                 paddle_carried=[int(i) for i in carried], paddle=pose is not None, fps=h.get("fps"),
                 ball=any(b is not None for b in balls), ball_why=ball_why, ball_gap_m=ball_gap,
                 ball_note=h.get("ball_note") if any(b is not None for b in balls) else None,

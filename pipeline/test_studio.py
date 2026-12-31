@@ -249,3 +249,15 @@ class Grip(unittest.TestCase):
 
     def test_the_grip_is_one_hand_of_settings(self):
         self.assertEqual(fitbody.GRIP.shape, (54,)); self.assertLess(float(np.abs(fitbody.GRIP).max()), 2.0)
+
+
+class CameraSide(unittest.TestCase):
+    def test_the_reel_looks_from_where_the_real_camera_stood(self):
+        body = np.array([0.0, 1.0, 0.0])
+        for eye in ([0.0, 1.5, -8.0], [6.0, 1.5, 0.0], [-5.0, 2.0, -5.0], [0.0, 1.5, 7.0]):
+            az = studio.camera_side_azimuth(eye, body); a = np.radians(az)
+            want = studio.bl(np.array(eye, np.float32)) - studio.bl(body.astype(np.float32)); want = want[:2] / np.linalg.norm(want[:2])
+            self.assertTrue(np.allclose([np.sin(a), -np.cos(a)], want, atol=1e-5))        # the reel camera sits at (sin a, -cos a) from the player
+
+    def test_a_camera_straight_overhead_gives_no_side(self):
+        self.assertIsNone(studio.camera_side_azimuth([0.05, 9.0, 0.0], [0.0, 1.0, 0.0]))
