@@ -153,6 +153,7 @@ def near_grid(uv, dep, W, H, s=4, grow=3):
 
 class Scene:
     def __init__(self, d, name=""):
+        self.d = d
         z = np.load(f"{d}/game_scene.npz", allow_pickle=True)
         self.d, self.name = d, name
         hits = z["hits"]
@@ -176,6 +177,13 @@ class Scene:
             for c in range(3):
                 sm[:, :, c] = np.stack([np.convolve(np.pad(raw_vw[:, j, c], 1, mode="edge"), ker, mode="valid") for j in range(raw_vw.shape[1])], 1)
         self.Vw = sm.astype(np.float32)                               # world: x right, y up, z away; floor is y = 0
+        self.Fw = None                                                 # the standard athletic body in the same pose (studio reel), same smoothing
+        if os.path.exists(f"{d}/gs_Fw.npy"):
+            rf = np.array(np.load(f"{d}/gs_Fw.npy", mmap_mode="r")[p], float); sf = rf.copy()
+            if len(rf) >= 3:
+                for c in range(3):
+                    sf[:, :, c] = np.stack([np.convolve(np.pad(rf[:, j, c], 1, mode="edge"), np.array([1.0, 2.0, 1.0]) / 4, mode="valid") for j in range(rf.shape[1])], 1)
+            self.Fw = sf.astype(np.float32)
         self.masks = np.load(f"{d}/gs_masks.npy", mmap_mode="r") if os.path.exists(f"{d}/gs_masks.npy") else None   # paddle outlines, half size
         self.T = len(self.Vw); self.faces = z["faces"].astype(np.int64)
         if not 0 <= self.fh < self.T:
@@ -278,6 +286,13 @@ class Scene:
     def body(self, i):
         """The player's body at frame i, in the (levelled) world."""
         X = np.array(self.Vw[i]).astype(float)
+        return X @ self.Rw.T - [0, self.yoff, 0] if self.relevelled else X
+
+    def body_fit(self, i):
+        """The standard athletic body at frame i, placed exactly as body(i) is. None if the clip has none."""
+        if self.Fw is None:
+            return None
+        X = np.array(self.Fw[i]).astype(float)
         return X @ self.Rw.T - [0, self.yoff, 0] if self.relevelled else X
 
     def frame(self, i):
@@ -687,14 +702,14 @@ def panel(S, view, k, hold, turn=None, D=None):
 _SC = []                                                     # the scenes, shared with the drawing processes
 
 
-def export(S, out):
+def export(S, out, fit=False):
     """One swing as a file the page's 3D viewer can turn about freely: the body in every frame, its colours, the
     paddle where it was fitted, and the path ribbon. Layout: uint32 header length, JSON header, padding to 4 bytes,
     int16 body points (frames x points x 3, in units of `unit` metres, centred under the player), uint8 colours
     (points x 3, red-green-blue), padding to 4 bytes, uint32 triangles. World: x right, y up, z away from the camera."""
     import struct
     fr = list(range(S.a0, S.a1 + 1)); c = np.array([S.centre[0], 0.0, S.centre[2]]); U = 0.0005
-    V = np.stack([np.asarray(S.body(i), float) - c for i in fr])
+    V = np.stack([np.asarray(S.body_fit(i) if fit else S.body(i), float) - c for i in fr])
     floor = floor_colour(S)
     pads = []
     for i in fr:
@@ -702,6 +717,7 @@ def export(S, out):
         pads.append([[round(float(v), 4) for v in (p - c)] for p in paddle_tris(S.G[i], unit(S.A[i]), unit(S.N[i]))[0].reshape(-1, 3)] if ok else None)
     sp = np.asarray(S.speed[S.a0:S.a1 + 1], float); top = float(np.nanpercentile(sp, 98)) if np.isfinite(sp).any() else 1.0
     head = dict(frames=len(fr), points=int(V.shape[1]), triangles=int(len(S.faces)), unit=U, hit=int(S.fh - S.a0), fps=S.fps or None,
+                fit=bool(fit), face=getattr(S, 'face_read', None), a0=int(S.a0),
                 name=S.name, ribbon=S.kind, height=round(float(S.height), 3), hand=getattr(S, "hand_side", None),
                 path=[[round(float(v), 4) for v in (p - c)] for p in S.path[S.a0:S.a1 + 1]],
                 speed=[round(float(v) / max(top, 1e-9), 3) if np.isfinite(v) else 0.0 for v in sp],
@@ -714,6 +730,26 @@ def export(S, out):
                 footwork=getattr(S, "foot", None), callouts=getattr(S, "calls", None),
                 joints=None if S.Kw is None else [[[round(float(v), 4) for v in (p - c)] for p in S.Kw[i]] for i in fr],
                 note="Colours come from the video. The side the camera never saw is filled in by guess.")
+    # Paddle as a pose (grip point, long axis, face normal) so a renderer can place its own paddle model exactly where
+    # the fit put it; and the ball. The video gives the ball's direction from the camera but not its distance, so it is
+    # placed at the paddle's distance at contact: right at the hit, a guess away from it (ball_note says so).
+    head["paddle_pose"] = [[[round(float(v), 4) for v in (S.G[i] - c)], [round(float(v), 4) for v in unit(S.A[i])], [round(float(v), 4) for v in unit(S.N[i])]]
+                           if bool(S.measured[max(0, i - 1):i + 2].any()) else None for i in fr]
+    head["ball"] = None
+    try:
+        z = np.load(f"{S.d}/game_scene.npz"); Cm = z["Cm"]; f_ = float(z["focal"]); Wp, Hp = [float(v) for v in z["WH"]]
+        Mi = np.linalg.inv(S.M); pc = S.G[S.fh] + unit(S.A[S.fh]) * 0.235; depth = float(((pc - S.cam_eye) @ Mi)[2])
+        bl = []
+        for i in fr:
+            b = S.ball[i] if S.ball is not None and i < len(S.ball) else None
+            if b is None or not np.isfinite(b[0]) or abs(i - S.fh) > 20:
+                bl.append(None); continue
+            px = Cm[i] @ np.array([b[0], b[1], 1.0])
+            w = (np.array([(px[0] - Wp / 2) / f_, (px[1] - Hp / 2) / f_, 1.0]) * depth) @ S.M + S.cam_eye
+            bl.append([round(float(v), 4) for v in (w - c)])
+        head["ball"] = bl; head["ball_note"] = "direction from the video; distance from the camera assumed equal to the paddle's at contact"
+    except Exception as e:
+        head["ball_note"] = f"no ball: {type(e).__name__}: {e}"[:200]
     hb = json.dumps(head).encode(); hb += b" " * (-len(hb) % 4)
     q = np.clip(np.round(V / U), -32767, 32767).astype("<i2").tobytes()
     cb = np.clip(S.cols[:, ::-1], 0, 255).astype(np.uint8).tobytes(); cb += b"\0" * (-len(cb) % 4)
@@ -755,6 +791,11 @@ def main(argv=None):
             export(scenes[0], os.environ["STUDY_EXPORT"])
         except Exception as e:
             print("export failed:", e, flush=True)
+    if os.environ.get("STUDY_FIT") and scenes[0].Fw is not None:   # the same swing on the standard athletic body, for the studio reel
+        try:
+            export(scenes[0], os.environ["STUDY_FIT"], fit=True)
+        except Exception as e:
+            print("fit export failed:", e, flush=True)
     if os.environ.get("STUDY_EXPORT_ONLY"):
         return
     lo = min(S.fh - S.a0 for S in scenes); hi = min(S.a1 - S.fh for S in scenes); nfr = 0

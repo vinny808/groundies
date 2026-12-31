@@ -189,11 +189,14 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
     if "est" not in _M:
         model, mcfg = load_sam_3d_body("/models/sam-3d-body-dinov3/model.ckpt", device=torch.device("cuda"),
                                        mhr_path="/models/sam-3d-body-dinov3/assets/mhr_model.pt")
+        _M["mdl"] = model
         _M["est"] = SAM3DBodyEstimator(sam_3d_body_model=model, model_cfg=mcfg, human_detector=None,
                                        human_segmentor=None, fov_estimator=None)
     est = _M["est"]
     keys = ["pred_vertices", "pred_cam_t", "pred_keypoints_3d", "pred_keypoints_2d", "focal_length"]
     acc = {k: [[] for _ in range(P)] for k in keys}
+    fit_acc = [[] for _ in range(P)]                     # the same pose on one standard athletic body (fitbody.py)
+    import fitbody
     t0 = time.time()
     for i, fr in enumerate(frames):
         res = est.process_one_image(cv2.cvtColor(fr, cv2.COLOR_BGR2RGB), bboxes=boxes[:, i])
@@ -201,6 +204,11 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
             r = res[p] if p < len(res) else None
             for k in keys:
                 acc[k][p].append(np.asarray(r[k], np.float32) if r is not None else acc[k][p][-1])
+            if not scout:
+                try:
+                    fit_acc[p].append(fitbody.fit_vertices(_M["mdl"].head_pose, r) if r is not None else fit_acc[p][-1])
+                except Exception as e:                   # the studio look is an extra: never lose a clip over it
+                    out.setdefault("fit_error", f"{type(e).__name__}: {e}"[:300])
     out["body_secs"] = round(time.time() - t0, 1)
     out["body_secs_per_player_frame"] = round((time.time() - t0) / (T * P), 3)
     faces = np.asarray(est.faces)
@@ -225,6 +233,19 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
                 if d[p] < 30 * sc_px and (len(d2) < 2 or d2[1] > 1.5 * d2[0] + 5) and (i not in seeds[p] or s > seeds[p][i][0]):
                     seeds[p][i] = (s, m)
         out["paddle_seed_frames"] = [len(s) for s in seeds]
+        # More starts for the tracker: the paddle boxed in the player's own hand (paddle_seed.py). An extra: if the
+        # detector cannot be loaded, the outlines are made as before, from the racket detections alone.
+        import paddle_seed
+        box_seeds = [dict() for _ in range(P)]; t_owl = time.time()
+        try:
+            if "owl" not in _M:
+                _M["owl"] = paddle_seed.load()
+            for p in range(P):
+                box_seeds[p] = paddle_seed.seeds(_M["owl"], frames, K2[p])
+        except Exception as e:
+            out["paddle_box_error"] = f"{type(e).__name__}: {e}"[:300]
+        out["paddle_box_secs"] = round(time.time() - t_owl, 1); out["paddle_box_frames"] = [len(b) for b in box_seeds]
+        torch.cuda.empty_cache()
         os.makedirs("/tmp/v", exist_ok=True)
         for fn_ in os.listdir("/tmp/v"):
             os.remove(f"/tmp/v/{fn_}")
@@ -243,6 +264,9 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
                 for k in sorted(seeds[p])[:: max(1, len(seeds[p]) // 10)]:
                     pred.add_new_mask(st, frame_idx=int(k), obj_id=p + 1, mask=torch.from_numpy(seeds[p][k][1]))
                     first = k if first is None else min(first, k)
+                for k in paddle_seed.spread([k for k in box_seeds[p] if k not in seeds[p]], 24):
+                    pred.add_new_points_or_box(st, frame_idx=int(k), obj_id=p + 1, box=np.array(box_seeds[p][k][1], np.float32))
+                    first = k if first is None else min(first, k)
             if first is not None:
                 done = np.zeros((P, T), bool)
                 for rev in (False, True):
@@ -254,6 +278,13 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
                             m = (logits[j, 0] > 0).float().cpu().numpy().astype(np.uint8)
                             masks[p, fi] = cv2.resize(m, (W // 2, H // 2), interpolation=cv2.INTER_AREA) > 0
                             done[p, fi] = True
+        # The leash: an outline that does not reach this player's hand is somebody else's paddle, or not a paddle.
+        dropped = [0] * P
+        for p in range(P):
+            for i in range(T):
+                if masks[p, i].any() and not paddle_seed.leash(masks[p, i], K2[p, i]):
+                    masks[p, i] = False; dropped[p] += 1
+        out["paddle_frames_dropped"] = dropped
         out["paddle_track_secs"] = round(time.time() - t0, 1)
         out["paddle_frames"] = [int((masks[p].reshape(T, -1).sum(1) > 20).sum()) for p in range(P)]
 
@@ -263,6 +294,8 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
     np.savez_compressed(
         f"{clip_dir}/out/shot.npz", faces=faces, boxes=boxes, masks=np.packbits(masks, axis=-1),
         mshape=np.array(masks.shape), WH=np.array([W, H]),
+        **({"fit_vertices": np.stack([np.stack(fit_acc[p]) for p in range(P)]).astype(np.float16)}
+           if all(len(fit_acc[p]) == T for p in range(P)) and T else {}),
         **{k: np.stack([np.stack(acc[k][p]) for p in range(P)]).astype(np.float16 if k == "pred_vertices" else np.float32)
            for k in keys})
     out["npz_mb"] = round(os.path.getsize(f"{clip_dir}/out/shot.npz") / 1e6, 1)

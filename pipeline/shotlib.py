@@ -19,8 +19,15 @@ def fit_paddle(K,masks,f,W,H,mscale=2.0,pins=None):
     fast=[ids[j] for j in np.argsort(-spd)[:max(8,len(ids)//4)]]
     dom=min(HANDS,key=lambda n: np.median([pre[i][1][n][0] for i in fast])); oth='right' if dom=='left' else 'left'
     vh=hand_velocity(K,dom)
+    # Which hand holds the paddle on each frame: the one the outline is nearer to, settled by a vote over the frames
+    # round it (four either side), because one frame's hand points can be a few centimetres out. A single "paddle
+    # hand" for the whole clip hung the paddle from the wrong hand whenever the body model swapped the player's
+    # left and right, which it does for a player seen from behind (measured: nearer hand left in 54 frames, right in 37).
+    near={i:(dom if pre[i][1][dom][0]<=pre[i][1][oth][0] else oth) for i in ids}; held={}
+    for j,i in enumerate(ids):
+        w=[near[q] for q in ids[max(0,j-4):j+5] if abs(q-i)<=4]; nd=w.count(dom); held[i]=dom if 2*nd>=len(w) else oth
     for i in ids:
-        P,gaps=pre[i]; name=oth if (gaps[dom][0]>0.25*np.sqrt(len(P))*mscale+18 and gaps[oth][0]<10) else dom; d,G,g2=gaps[name]
+        P,gaps=pre[i]; name=held[i]; d,G,g2=gaps[name]
         mu=P.mean(0); Q=P-mu; ev,evec=np.linalg.eigh(np.cov(Q.T)); ax=evec[:,1]
         if (mu-g2)@ax<0: ax=-ax
         nr=np.array([-ax[1],ax[0]]); pa=Q@ax; pw=Q@nr; a_hi,a_lo=np.percentile(pa,[98.5,1.5]); w_hi,w_lo=np.percentile(pw,[98,2])
@@ -96,6 +103,7 @@ SIDE_MIN=0.25      # how squarely the face must lead the swing before we say whi
 DEPTH_DOUBT=(0.5,1.0,2.0)   # the hand's speed towards or away from the camera is tried at these multiples; the leading side must not change
 TURN_TOL=20.0      # degrees: the two possible turns of the face count as one reading when this close
 SMALL_PX=80.0      # picture pixels: with a paddle outline shorter than this, drawn paddles of known angle were read up to 14 degrees out
+PUSH_MIN=0.2       # how much closer to the ball's push one turn's normal must lie than the other's (cosines) for the ball to pick it
 UP_TOL=10.0        # degrees: two estimates of up may move the reading by this much at most
 def hand_velocity(K,dom):
     """Velocity of the paddle hand in camera space, per frame, smoothed over 5 frames (units: metres a frame)."""
@@ -152,6 +160,15 @@ def face_reading(R,up,fh,fps=None,dv=None,up_alt=None):
     agree=lambda n: (lambda l,b: 0 if abs(l)<SIDE_MIN or abs(b)<SIDE_MIN else (1 if l*b>0 else -1))(lead_of(n),ball_of(n))
     f_hand=1 if m1-m2>0.15 else (-1 if m2-m1>0.15 else 0); f_ball=1 if agree(N)>agree(N2) else (-1 if agree(N2)>agree(N) else 0); swapped=False
     if agree(N)<0 and agree(N2)>0: N,N2=N2,N; f_ball=1; f_hand=-f_hand; m1,m2=m2,m1; swapped=True      # the fit's turn has hand and ball at odds and the other does not
+    # The ball can also pick the turn by direction, not only by side: a struck ball is pushed along the face's normal, so
+    # in the picture its change of velocity should lie along the normal as drawn there. The two turns' normals point
+    # different ways in the picture (they are mirror images across the handle's line), so when one lies clearly closer
+    # to the ball's push than the other, that is the turn. Only when the side is not in dispute and both can be compared.
+    if dvu is not None and f_ball==0 and agree(N)>=0 and agree(N2)>=0:
+        al1,al2=abs(ball_of(N)),abs(ball_of(N2))
+        if al1>0 and al2>0 and abs(al1-al2)>=PUSH_MIN:
+            if al2>al1: N,N2=N2,N; f_hand=-f_hand; m1,m2=m2,m1; swapped=True
+            f_ball=1; out['face_turn_by_push']=[round(max(al1,al2),2),round(min(al1,al2),2)]
     (d1,s1,l1,b1,nv),(d2,s2,l2,b2,_)=one(N,upm),one(N2,upm); word=lambda d: 'square' if abs(d)<5 else ('open' if d>0 else 'closed')
     up_spread=abs(one(N,ups[0])[0]-one(N,ups[1])[0]) if len(ups)>1 else 0.0
     close=s2!=0 and abs(d1-d2)<=TURN_TOL; why=None
@@ -175,6 +192,32 @@ def face_reading(R,up,fh,fps=None,dv=None,up_alt=None):
           'range':f"face {word(d1)}, between {lo:.0f} and {hi:.0f} deg",'unsure':'face angle not clear on this shot'}[conf]
     if conf=='unsure': out['face_deg']=None; out['face_other_reading_deg']=None
     out.update(face_word=word(d1) if conf!='unsure' else None,face_confidence=conf,face_why=why,face_text=text); return out
+THIN_MAX=0.5       # outline width over length: at or under this the paddle is seen near enough edge-on for edge_reading
+EDGE_PX=40.0       # the outline must be at least this long in the picture
+def edge_reading(masks,fh,dv,mscale=2.0,up2=(0.0,-1.0)):
+    """The face angle read straight off the picture, for a paddle seen edge-on (a camera to the side of the shot).
+    Seen edge-on, the paddle is a thin bar and its face points along the picture, square to the bar; so the bar's lean
+    from upright IS the face's tilt, with no 3D fit, no guess at depth and no choice between two turns. Which way it
+    faces is the way the ball was pushed (dv, the ball's change of velocity in the picture, which must be mostly
+    sideways). masks: T x h x w outlines of this player's paddle; fh: contact frame; up2: up in the picture.
+    Returns None when it does not apply, else dict(face_deg, face_word, lo, hi, frames, thin): the reading on the
+    contact frame, and the least and most over that frame and its neighbours (the paddle turns fast through the ball,
+    so one frame's doubt about when contact was is a real doubt about the angle)."""
+    if dv is None or abs(dv[0])<2*abs(dv[1]) or abs(dv[0])<1e-6: return None
+    tgt=np.array([np.sign(dv[0]),0.0]); up2=unit(np.asarray(up2,float)); got={}
+    for i in range(max(0,fh-1),min(len(masks),fh+3)):
+        ys,xs=np.where(masks[i])
+        if len(xs)<25: continue
+        P=np.stack([(xs+0.5)*mscale,(ys+0.5)*mscale],1); Q=P-P.mean(0); ev,evec=np.linalg.eigh(np.cov(Q.T)); ax,nr=evec[:,1],evec[:,0]
+        La=float(np.ptp(Q@ax)); Wa=float(np.percentile(Q@nr,98)-np.percentile(Q@nr,2))
+        if La<EDGE_PX or Wa/La>THIN_MAX: continue
+        n=nr if nr@tgt>0 else -nr
+        if abs(n@tgt)<0.7: continue                       # the bar lies along the shot, not across it: not a face seen edge-on
+        got[i]=(float(np.degrees(np.arcsin(np.clip(n@up2,-1,1)))),Wa/La)
+    if fh not in got and fh+1 not in got: return None
+    k=fh if fh in got else fh+1; d=got[k][0]; vals=[v[0] for v in got.values()]
+    word=lambda d: 'square' if abs(d)<5 else ('open' if d>0 else 'closed')
+    return dict(face_deg=round(d),face_word=word(d),lo=round(min(vals)),hi=round(max(vals)),frames=sorted(int(q) for q in got),thin=round(got[k][1],2))
 def paddle_geometry(G,a,n):
     w=np.cross(a,n); pts=[]; r=0.045; h0,h1,hw=GRIP,LT,FACE_W/2
     for cxs,cys,a0 in [(hw-r,h1-r,0),(-(hw-r),h1-r,90),(-(hw-r),h0+r,180),(hw-r,h0+r,270)]:
