@@ -39,11 +39,66 @@ def readouts(e):
     return out[:3]
 
 
-def face_chip(e):
-    """Words for the paddle-face chip, or None when the breakdown does not trust its face reading."""
-    if e and e.get("face_deg") is not None and e.get("face_confidence") == "good" and e.get("face_word"):
-        return f"{round(abs(float(e['face_deg'])))}\u00b0 {e['face_word']}"
-    return None
+FACE_AGREE = 12.0                                            # degrees the reading and the drawn paddle may differ and still share a picture
+
+
+def face_chip(e, meta=None):
+    """Words for the paddle-face chip, or None when the breakdown does not trust its face reading, or when the paddle
+    drawn under the chip would contradict it: the reading chose the other of the fit's two possible turns
+    (face_matches_drawn false), the paddle at contact is carried rather than fitted, or its drawn tilt from upright
+    is more than FACE_AGREE degrees from the number."""
+    if not (e and e.get("face_deg") is not None and e.get("face_confidence") == "good" and e.get("face_word")):
+        return None
+    if e.get("face_matches_drawn") is False:
+        return None
+    if meta:
+        if meta.get("hit_out") is not None and meta.get("hit_out") in set(meta.get("paddle_carried_out", [])):
+            return None
+        drawn = meta.get("face_tilt_drawn_deg")
+        if drawn is not None and abs(abs(float(e["face_deg"])) - float(drawn)) > FACE_AGREE:
+            return None
+    return f"{round(abs(float(e['face_deg'])))}\u00b0 {e['face_word']}"
+
+
+def pick_event(events, frame, tol=4):
+    """The hit entry of a clip's shots.json that belongs to the swing drawn: the one nearest the scene's own contact
+    frame, and no further than `tol` frames from it. None otherwise: a reel with no numbers is better than a reel
+    with another swing's numbers. (Taking 'the n-th hit' went wrong whenever a clip had a swing the ball tracker did
+    not confirm, a hit whose 3D scene failed, or more hits than scenes.) frame None (older scene files that do not
+    say where they start): only a clip with exactly one hit can be matched."""
+    hits = [e for e in events or [] if e.get("event") == "hit" and e.get("frame") is not None]
+    if frame is None:
+        return hits[0] if len(hits) == 1 else None
+    near = [(abs(int(e["frame"]) - int(frame)), k) for k, e in enumerate(hits) if abs(int(e["frame"]) - int(frame)) <= tol]
+    return hits[min(near)[1]] if near else None
+
+
+def speed_label(src_fps, sub, out_fps):
+    """What to call the reel's speed. Each video frame becomes `sub` drawn frames shown at out_fps. With the video's
+    real frame rate unknown (slow-motion footage whose speed could not be worked out) no figure is claimed."""
+    if not src_fps or not sub or not out_fps:
+        return "Slow motion"
+    slow = float(sub) * float(src_fps) / float(out_fps)
+    if abs(slow - 1) < 0.08:
+        return "Real speed"
+    if slow < 1:
+        return f"{1 / slow:.1f}\u00d7 faster".replace(".0", "")
+    return {2: "Half speed", 4: "Quarter speed"}.get(round(slow) if abs(slow - round(slow)) < 0.08 else 0, f"{slow:.0f}\u00d7 slower" if slow >= 9.5 else f"{slow:.1f}\u00d7 slower".replace(".0", ""))
+
+
+STALE_S = 180                                                # a reel whose status has not moved for this long has stopped (the worker writes every 10 s)
+
+
+def status_view(st, now, has_video):
+    """What the page is told about a reel, from its status file. A container that is shut down part-way leaves the
+    file saying 'rendering' for ever; that is reported as failed so the page stops waiting and offers another try."""
+    if not st:
+        return {"state": "none"}
+    if st.get("state") == "rendering" and now - float(st.get("updated", 0)) > STALE_S:
+        return dict(st, state="failed", error="the studio stopped before the reel was finished. Tap the button to try again")
+    if st.get("state") == "done" and not has_video:
+        return dict(st, state="failed", error="the finished reel is missing. Tap the button to make it again")
+    return st
 
 
 def title_for(e):
@@ -55,6 +110,28 @@ def title_for(e):
     return f"{w.capitalize()} {s}" if w else str(s).capitalize()
 
 
+def notes_for(event, meta):
+    """(lines shown through the whole reel, line shown only while the paddle on screen is carried). Each says what is
+    estimated or missing in the picture above it."""
+    meta = meta or {}; fixed = []; carried_line = None
+    carried = set(meta.get("paddle_carried_out", []))
+    if not meta.get("paddle", True):
+        fixed.append("Paddle not seen in this swing, so it is not drawn")
+    else:
+        if meta.get("hit_out") in carried:
+            fixed.append("Paddle not seen at contact: its angle there is a guess from the hand")
+        if carried:
+            carried_line = "Paddle not seen here: carried with the hand, angle estimated"
+    why = meta.get("ball_why") or ""
+    if meta.get("ball"):
+        fixed.append("Ball: direction from the video, distance estimated")
+    elif why.startswith("the ball's track"):
+        fixed.append("Ball not drawn: its track does not meet the paddle at this contact")
+    if event and (event.get("unconfirmed") or event.get("ball_seen") is False):
+        fixed.append("The ball was not seen at the paddle: contact is where the swing says")
+    return fixed[:2], carried_line
+
+
 def compose(frames_dir, out_mp4, event=None, meta=None, fps=60, hold_s=1.3, slow_label=None):
     from PIL import Image, ImageDraw
     files = sorted(glob.glob(f"{frames_dir}/f*.png"))
@@ -62,22 +139,21 @@ def compose(frames_dir, out_mp4, event=None, meta=None, fps=60, hold_s=1.3, slow
         raise RuntimeError("no rendered frames")
     meta = meta or {}; hit = int(meta.get("hit_out", len(files) // 2)) - int(meta.get("first_all", 0))
     W, H = Image.open(files[0]).size; s = W / 1080.0
-    chip = face_chip(event); cards = readouts(event); title = title_for(event)
-    carried = set(meta.get("paddle_carried_out", [])); note = None
-    if not meta.get("paddle", True):
-        note = "Paddle not seen in this swing, so it is not drawn"
-    elif meta.get("hit_out") in carried:
-        note = "Paddle not seen at contact: carried with the hand"
+    chip = face_chip(event, meta); cards = readouts(event); title = title_for(event)
+    carried = set(k - int(meta.get("first_all", 0)) for k in meta.get("paddle_carried_out", [])); fixed, carried_line = notes_for(event, meta)
+    doubt = bool((event and (event.get("unconfirmed") or event.get("ball_seen") is False)) or str(meta.get("ball_why") or "").startswith("the ball's track"))
+    slow_label = slow_label or speed_label(meta.get("fps"), meta.get("sub"), fps)
     tmp = f"{frames_dir}/_c"; os.makedirs(tmp, exist_ok=True)
     f_brand, f_sub, f_title, f_chip, f_lab, f_val, f_note = [font(int(px * s)) for px in (38, 30, 84, 44, 26, 50, 24)]
 
     def draw(im, k, held):
         d = ImageDraw.Draw(im, "RGBA")
         d.text((68 * s, 84 * s), "groundies", font=f_brand, fill=INK)
-        lab = slow_label or "Half speed"; tw = d.textlength(lab, font=f_sub); d.text((W - 68 * s - tw, 90 * s), lab, font=f_sub, fill=DIM)
+        lab = slow_label; tw = d.textlength(lab, font=f_sub); d.text((W - 68 * s - tw, 90 * s), lab, font=f_sub, fill=DIM)
         d.text((68 * s, 190 * s), title, font=f_title, fill=INK)
-        phase = "Contact" if held or abs(k - hit) <= 2 else ("Into the ball" if k < hit else "Follow-through")
-        d.text((68 * s, 296 * s), phase, font=f_sub, fill=AMBER if phase == "Contact" else DIM)
+        at = held or abs(k - hit) <= 2
+        phase = ("Contact, not confirmed" if doubt else "Contact") if at else ("Into the ball" if k < hit else "Follow-through")
+        d.text((68 * s, 296 * s), phase, font=f_sub, fill=AMBER if at else DIM)
         if chip and (held or abs(k - hit) <= 10):
             tw = d.textlength(chip, font=f_chip); x0 = W - 68 * s - tw - 56 * s; y0 = 420 * s
             d.rounded_rectangle((x0, y0, W - 68 * s, y0 + 88 * s), radius=44 * s, fill=AMBER)
@@ -89,8 +165,9 @@ def compose(frames_dir, out_mp4, event=None, meta=None, fps=60, hold_s=1.3, slow
             cw = (x1 - x0 - 40 * s) / len(cards)
             for i, (a, b) in enumerate(cards):
                 d.text((x0 + 36 * s + i * cw, y0 + 32 * s), a, font=f_lab, fill=DIM); d.text((x0 + 36 * s + i * cw, y0 + 76 * s), b, font=f_val, fill=INK)
-        if note:
-            d.text((68 * s, H - 60 * s), note, font=f_note, fill=DIM)
+        lines = ([carried_line] if carried_line and k in carried and not (fixed and fixed[0].startswith("Paddle not seen at contact") and at) else []) + fixed
+        for i, line in enumerate(lines[:2]):
+            d.text((68 * s, H - (70 - 34 * i) * s), line, font=f_note, fill=DIM)
         return im
 
     n = 0; seq = []
@@ -102,12 +179,13 @@ def compose(frames_dir, out_mp4, event=None, meta=None, fps=60, hold_s=1.3, slow
             for _ in range(reps - 1):
                 q = f"{tmp}/{n:05d}.png"; held.save(q, compress_level=1); n += 1
     r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", f"{tmp}/%05d.png", "-c:v", "libx264", "-preset", "medium",
-                        "-crf", "17", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_mp4], capture_output=True, text=True)
+                        "-crf", "17", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_mp4], capture_output=True, text=True, timeout=600)
     for q in glob.glob(f"{tmp}/*.png"):
         os.remove(q)
     if r.returncode != 0 or not os.path.exists(out_mp4):
         raise RuntimeError("encode failed: " + r.stderr[-300:])
-    return dict(frames=n, fps=fps, seconds=round(n / fps, 2), title=title, face=chip, cards=cards, note=note)
+    return dict(frames=n, fps=fps, seconds=round(n / fps, 2), title=title, face=chip, cards=cards, note=" ".join(l + "." for l in fixed) or None,
+                speed=slow_label, contact_confirmed=not doubt)
 
 
 if __name__ == "__main__":

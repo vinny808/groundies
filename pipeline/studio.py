@@ -8,13 +8,16 @@ Reads a scene file written by study.export (the fit body if the clip has one, el
 share one mesh layout, so the same clothes fit both). What is measured and what is not:
   - body pose: SAM 3D Body, lightly smoothed in time; in-between frames are interpolated, never invented poses;
   - paddle: where the breakdown's fit put it. In frames with no trusted fit it is carried rigidly with the hand from
-    the nearest fitted frame, so it never floats; those frames are listed in meta.json as 'paddle_carried';
-  - ball: direction from the video, distance assumed (see study.export). Shown only near contact.
+    the nearest fitted frame, so it never floats; those frames are listed in meta.json as 'paddle_carried'. A carried
+    paddle is in the hand, but its ANGLE is a guess: on the two test swings, carrying a fitted paddle with the hand to
+    another fitted frame 3 to 8 frames away missed that frame's own fit by 20 to 45 degrees;
+  - ball: direction from the video, distance assumed (see study.export). Drawn only for a short time round contact,
+    and only if its track meets the paddle there (ball_track); otherwise no ball, and meta.json says why.
 """
 import json, math, os, struct, sys
 import numpy as np
 
-SUB = int(os.environ.get("STUDIO_SUB", "2"))                 # output frames per video frame (2 = half speed at the same fps)
+SUB = int(os.environ.get("STUDIO_SUB", "2"))                 # drawn frames per video frame (the server uses 4 at 60 a second: half speed for a 30 a second video)
 RES = [int(v) for v in os.environ.get("STUDIO_RES", "1080x1920").split("x")]
 SAMPLES = int(os.environ.get("STUDIO_SAMPLES", "28"))
 COBALT = (0.045, 0.15, 0.52); KIT = (0.86, 0.85, 0.80); SHORTS = (0.012, 0.02, 0.05); SOLE = (1.0, 0.45, 0.08)
@@ -95,7 +98,48 @@ def paddle_poses(h, V, joint):
         if poses[i] is None:
             k = min(have, key=lambda q: abs(q - i)); R, t = kabsch(V[k][hm], V[i][hm]); G, a, n = poses[k]
             poses[i] = [G @ R.T + t, a @ R.T, n @ R.T]; carried.append(i)
-    return np.array(poses, np.float32), carried
+    poses = np.array(poses, np.float32)
+    for i in range(1, F):                                       # the fit does not say which side of the paddle its normal points out
+        if poses[i, 2] @ poses[i - 1, 2] < 0:                   # of; a flip between frames would spin the drawn paddle half a turn
+            poses[i, 2] = -poses[i, 2]
+    return poses, carried
+
+
+def shod(foot, last, rest, grip, mix, floor=None):
+    """One foot's points with its shoe on. last, rest: the shoe and the bare foot in the standing pose (fitbody.shoe_last);
+    the shoe is turned, moved and sized as one stiff piece so that `rest` lies on the foot as posed (heel and midfoot,
+    `grip`, decide: the toes bend). mix: 1 where the shoe is, falling to 0 at its collar, where the ankle's own shape
+    is kept. A sole that the stiff shoe would push under the floor (up on the toes) is pressed flat on it instead."""
+    A, B = rest[grip].astype(np.float64), foot[grip].astype(np.float64); R, _ = kabsch(A, B)
+    sc = float(np.sqrt(((B - B.mean(0)) ** 2).sum() / ((A - A.mean(0)) ** 2).sum()))
+    S = (last - A.mean(0)) @ R.T * sc + B.mean(0)
+    if floor is not None:
+        S[:, 1] = np.maximum(S[:, 1], floor)
+    w = np.clip((np.asarray(mix, np.float64) - 0.15) / 0.5, 0, 1)[:, None]
+    return (foot * (1 - w) + S * w).astype(np.float32)
+
+
+def floor_lifts(low, floor):
+    """How far to raise the body in each frame so that nothing is under the floor. low: the lowest drawn point in each
+    frame. The floor is the middle value of those, so in about half the frames something is a little below it; a foot
+    in the floor is never real, a foot above it can be (a step, a hop), so the body is only ever raised, and smoothly."""
+    need = np.maximum(0.0, floor - np.asarray(low, np.float64))
+    for _ in range(2):                                          # widen each need to its neighbours, then round the corners
+        p = np.pad(need, 1, mode="edge"); need = np.maximum(need, 0.5 * (p[:-2] + p[2:]))
+    p = np.pad(need, 1, mode="edge"); soft = 0.25 * p[:-2] + 0.5 * p[1:-1] + 0.25 * p[2:]
+    return np.maximum(need, soft).astype(np.float32)
+
+
+def follow(lo, hi, top, aspect, share_w=0.84, share_h=0.58):
+    """Framing. lo, hi: the leftmost and rightmost drawn point in each frame, along the picture's width (metres);
+    top: the highest drawn point. Returns where the camera looks in each frame (it slides sideways with the player,
+    slowly) and the height of the scene that fills the picture. Framing the whole swing from one fixed spot made a
+    lunging player small: the width had to hold everywhere the player had been."""
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float); c = (lo + hi) / 2; n = len(c)
+    k = np.exp(-0.5 * (np.arange(-12, 13) / 4.0) ** 2); k /= k.sum()
+    c = np.convolve(np.pad(c, 12, mode="edge"), k, mode="valid") if n > 1 else c
+    half = float(np.maximum(hi - c, c - lo).max())
+    return c, max(top / share_h, 2 * half / share_w / aspect)
 
 
 def view_azimuth(pose, V, hit):
@@ -117,6 +161,36 @@ def fill_gaps(balls, most=4):
 
 
 BALL_R = 0.037                                               # an outdoor pickleball is 74 mm across
+BALL_NEAR_S = 0.25                                           # the ball is drawn this long either side of contact, no longer
+BALL_MEETS = 0.45                                            # metres from the middle of the paddle's face that still counts as meeting it
+
+
+def ball_track(balls, pose, V, hit, fps=None):
+    """The ball positions that may be drawn, and why not if none. The ball's distance from the camera is not measured:
+    it is put at the paddle's distance at contact. That is right at contact and a guess away from it, so:
+      - within two frames of contact the tracked ball must be near the paddle's face. If it is not, the tracker was
+        on another ball or the contact frame is off, and no ball is drawn at all;
+      - it is drawn only for BALL_NEAR_S seconds either side of contact, where the guess is still fair;
+      - and never from a frame where it would sit inside the body.
+    Returns (positions per frame or None, reason or None, metres from the face's middle at the closest frame or None)."""
+    F = len(V); none = [None] * F
+    if not balls or pose is None:
+        return none, "no ball track" if not balls else "no paddle to check the ball against", None
+    near = [i for i in range(max(0, hit - 2), min(F, hit + 3)) if balls[i] is not None]
+    if not near:
+        return none, "ball not seen within two frames of contact", None
+    gap = min(float(np.linalg.norm(np.asarray(balls[i], float) - (pose[i][0] + pose[i][1] * PADDLE_C))) for i in near)
+    if gap > BALL_MEETS:
+        return none, f"the ball's track is {gap:.2f} m from the paddle at contact: another ball, or the contact frame is off", round(gap, 2)
+    full = fill_gaps(balls); span = max(2, int(round(BALL_NEAR_S * (fps or 30.0)))); out = list(none)
+    start = min(near, key=lambda i: abs(i - hit))
+    for step in (-1, 1):
+        i = start if step < 0 else start + 1
+        while 0 <= i < F and abs(i - hit) <= span and full[i] is not None:
+            if abs(i - hit) > 2 and float(np.linalg.norm(V[i][::3] - np.asarray(full[i], np.float32), axis=1).min()) < BALL_R:
+                break                                           # the guess has put it inside the body: stop here
+            out[i] = full[i]; i += step
+    return out, None, round(gap, 2)
 
 
 def ball_model(bpy, sc, mat):
@@ -131,26 +205,30 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
     from mathutils import Matrix, Vector
     h, V, tri = load(scene_path); g = np.load(garments_path); joint = g["joint"].astype(int)
     G = {k: g[k].astype(np.float32) / 255 for k in ("shirt", "shorts", "shoe", "sock", "sole")}
-    hit = int(h["hit"]); F = len(V); V = smooth_time(V, hit)
-    pose, carried = paddle_poses(h, V, joint)
+    hit = int(h["hit"]); F = len(V)
+    # The paddle is placed against the body as measured, and then both are smoothed the same way: smoothing the body
+    # alone moved the hand up to 4 cm off a fitted handle in the fast frames before contact.
+    pose, carried = paddle_poses(h, V, joint); V = smooth_time(V, hit)
+    if pose is not None:
+        pose = smooth_time(pose, hit)
     n_out = (F - 1) * SUB + 1; t = np.arange(n_out, dtype=np.float32) / SUB
     first = 0 if first is None else max(0, first); last = n_out - 1 if last is None else min(n_out - 1, last)
-    floor = float(np.median(V[:, :, 1].min(1)))              # the planted foot, most of the swing: a lunge or a hop must not sink or float the player
-    # neighbours, to round the toes into a shoe
-    shoe_v = np.where(G["shoe"] > 0.5)[0]; nb = {int(v): set() for v in shoe_v}
-    for a, b_, c in tri[np.isin(tri, shoe_v).all(1)]:
-        nb[int(a)] |= {int(b_), int(c)}; nb[int(b_)] |= {int(a), int(c)}; nb[int(c)] |= {int(a), int(b_)}
-    pos = {int(v): k for k, v in enumerate(shoe_v)}; rows = [[pos[q] for q in nb[int(v)]] or [pos[int(v)]] for v in shoe_v]
+    shoes = [(g["shoe_idx"][g["shoe_side"] == k], g["shoe_last"][g["shoe_side"] == k], g["shoe_rest"][g["shoe_side"] == k], g["shoe_grip"][g["shoe_side"] == k]) for k in (0, 1)]
+    bare = np.ones(V.shape[1], bool); bare[g["shoe_idx"]] = False
+    low = np.array([min(float(X[bare, 1].min()), *(float(shod(X[idx], last, rest, grip, G["shoe"][idx])[:, 1].min()) for idx, last, rest, grip in shoes)) for X in V])
+    floor = float(np.median(low))                            # the planted shoe's sole, most of the swing: a lunge or a hop must not sink or float the player
+    lift = floor_lifts(low, floor); V = V.copy(); V[:, :, 1] += lift[:, None]     # but never a foot under the floor
+    if pose is not None:
+        pose[:, 0, 1] += lift
+    balls, ball_why, ball_gap = ball_track(h.get("ball"), pose, V, hit, h.get("fps"))
+    proud = lambda w: np.clip((w - 0.35) / 0.4, 0, 1)
 
     def dressed(X):
-        """Body points for one output frame, with the kit standing a little proud of the skin."""
-        n = normals(X, tri); X = X.copy()
-        P_ = X[shoe_v]
-        for _ in range(6):
-            P_ = 0.5 * P_ + 0.5 * np.stack([P_[r].mean(0) for r in rows])
-        X[shoe_v] = P_ + normals(X, tri)[shoe_v] * 0.010
-        lift = 0.007 * G["shirt"] + 0.011 * G["shorts"] + 0.003 * G["sock"]
-        return X + n * lift[:, None]
+        """Body points for one output frame, with the kit standing a little proud of the skin and the feet in shoes."""
+        n = normals(X, tri); X = X + n * (0.007 * proud(G["shirt"]) + 0.011 * proud(G["shorts"]) + 0.003 * proud(G["sock"]))[:, None]
+        for idx, last, rest, grip in shoes:
+            X[idx] = shod(X[idx], last, rest, grip, G["shoe"][idx], floor)
+        return X
 
     bpy.ops.wm.read_factory_settings(use_empty=True); sc = bpy.context.scene
 
@@ -174,7 +252,7 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
 
     def layer(prev_c, prev_r, name, colour, r):
         at = nt.nodes.new("ShaderNodeAttribute"); at.attribute_name = name
-        sh = nt.nodes.new("ShaderNodeMath"); sh.operation = "MULTIPLY_ADD"; sh.inputs[1].default_value = 10; sh.inputs[2].default_value = -4.5; sh.use_clamp = True
+        sh = nt.nodes.new("ShaderNodeMath"); sh.operation = "MULTIPLY_ADD"; sh.inputs[1].default_value = 24; sh.inputs[2].default_value = -11.5; sh.use_clamp = True     # a crisp edge where the value crosses one half
         nt.links.new(at.outputs["Fac"], sh.inputs[0])
         mc = nt.nodes.new("ShaderNodeMix"); mc.data_type = "RGBA"; nt.links.new(sh.outputs[0], mc.inputs[0]); mc.inputs[7].default_value = (*colour, 1)
         mr = nt.nodes.new("ShaderNodeMix"); mr.data_type = "FLOAT"; nt.links.new(sh.outputs[0], mr.inputs[0]); mr.inputs[3].default_value = r
@@ -223,16 +301,16 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
 
     # Frame the swing: everything drawn (body, paddle) between 24% and 82% of the frame's height, clear of the words.
     src0, src1 = int(first // SUB), min(F - 1, int(math.ceil(last / SUB)))
-    pts = bl(V[src0:src1 + 1, ::7]).reshape(-1, 3).astype(np.float64); pts[:, 2] -= floor
+    pts = bl(V[src0:src1 + 1, ::7]).astype(np.float64); pts[..., 2] -= floor
     if pose is not None:
-        tip = bl(pose[src0:src1 + 1, 0] + pose[src0:src1 + 1, 1] * (PADDLE_C + 0.13)).astype(np.float64); tip[:, 2] -= floor; pts = np.concatenate([pts, tip])
-    right = np.array([math.cos(a), math.sin(a), 0.0]); u = (pts - c0) @ right; z_lo, z_hi = 0.0, float(pts[:, 2].max())
-    u_mid = float((u.min() + u.max()) / 2); visible = max((z_hi - z_lo) / 0.58, (u.max() - u.min()) / 0.84 / (RES[0] / RES[1]))
+        tip = bl(pose[src0:src1 + 1, 0] + pose[src0:src1 + 1, 1] * (PADDLE_C + 0.13)).astype(np.float64); tip[:, 2] -= floor; pts = np.concatenate([pts, tip[:, None]], 1)
+    right = np.array([math.cos(a), math.sin(a), 0.0]); u = (pts - c0) @ right; z_lo, z_hi = 0.0, float(pts[..., 2].max())
+    u_c, visible = follow(u.min(1), u.max(1), z_hi - z_lo, RES[0] / RES[1]); u_mid = float(u_c[min(len(u_c) - 1, max(0, hit - src0))])
     cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam")); sc.collection.objects.link(cam); sc.camera = cam; cam.data.lens = 72
     dist = visible / (2 * math.tan(math.atan(18 / 72)))
     ctr = Vector((float(c0[0] + right[0] * u_mid), float(c0[1] + right[1] * u_mid), (z_lo + z_hi) / 2))
     aim = ctr + Vector((0, 0, 0.03 * visible))
-    cam.location = aim + Vector((math.sin(a) * dist, -math.cos(a) * dist, 0.30)); top = z_hi
+    cam_home = aim + Vector((math.sin(a) * dist, -math.cos(a) * dist, 0.30)); cam.location = cam_home
     cam.rotation_euler = (aim - cam.location).to_track_quat("-Z", "Y").to_euler()
     r3 = Matrix.Rotation(a, 3, "Z")
     figure = bpy.data.collections.new("figure")                 # what the rim lights fall on: the player, paddle and ball, not the court
@@ -273,13 +351,14 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
     sc.render.resolution_x, sc.render.resolution_y = RES; sc.render.image_settings.file_format = "PNG"
     sc.view_settings.view_transform = "AgX"; sc.view_settings.look = "AgX - Medium High Contrast"
     os.makedirs(out_dir, exist_ok=True)
-    balls = fill_gaps(h.get("ball") or [None] * F)
     def show_ball(on):
         ball.hide_render = not on
         for o in ball.children: o.hide_render = not on
     for k in range(first, last + 1):
         X = bl(dressed(catmull(V, t[k:k + 1])[0])); X[:, 2] -= floor
         me.vertices.foreach_set("co", X.reshape(-1)); me.update()
+        slide = float(np.interp(t[k], np.arange(src0, src0 + len(u_c)), u_c)) - u_mid          # the camera keeps the player in the middle
+        cam.location = cam_home + Vector((right * slide).tolist())
         if pad is not None:
             Pp = catmull(pose, t[k:k + 1])[0]; Gp = bl(Pp[0]); Gp[2] -= floor; ax = bl(Pp[1]); ax /= np.linalg.norm(ax); nn = bl(Pp[2]); nn -= ax * (nn @ ax); nn /= np.linalg.norm(nn)
             sd = np.cross(ax, nn); R = Matrix(np.stack([sd, ax, nn], 1).tolist()).to_4x4(); pad.matrix_world = Matrix.Translation(Vector(Gp.tolist())) @ R
@@ -290,7 +369,11 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
             show_ball(False)
         sc.render.filepath = f"{out_dir}/f{k:05d}.png"; bpy.ops.render.render(write_still=True)
     meta = dict(frames=n_out, first=first, last=last, sub=SUB, hit_out=hit * SUB, device=used, azimuth=round(az, 1), fit=bool(h.get("fit")),
-                paddle_carried=[int(i) for i in carried], paddle=pose is not None, fps=h.get("fps"), ball_note=h.get("ball_note"))
+                paddle_carried=[int(i) for i in carried], paddle=pose is not None, fps=h.get("fps"),
+                ball=any(b is not None for b in balls), ball_why=ball_why, ball_gap_m=ball_gap,
+                ball_note=h.get("ball_note") if any(b is not None for b in balls) else None,
+                face_tilt_drawn_deg=None if pose is None or hit in carried else round(float(np.degrees(np.arcsin(min(1.0, abs(float(pose[hit][2][1])) / (float(np.linalg.norm(pose[hit][2])) + 1e-9))))), 1),
+                a0=h.get("a0"), hit=hit)
     json.dump(meta, open(f"{out_dir}/meta_{first:05d}.json", "w"))
     return meta
 

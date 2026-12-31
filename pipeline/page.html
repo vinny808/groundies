@@ -689,18 +689,20 @@ async function reelPoll(job, k) {
   if (s && s.state === "done") {
     const i = s.info || {};
     $("reelMsg").textContent = "Studio reel ready (" + (s.seconds || "?") + " s of GPU time)." + (s.fit === false ? " This clip was analysed before the fit model existed, so it shows the player's own build." : "")
-      + (i.note ? " " + i.note + "." : "") + (s.ball_note && s.ball_note.indexOf("no ball") !== 0 ? " The ball's distance from the camera is estimated." : "");
+      + (i.note ? " " + i.note : "") + (i.cards && i.cards.length === 0 && !i.face ? " No readings are shown: none for this swing passed the checks." : "");
     $("reelBtn").disabled = false; return reelShow(job, k);
   }
   if (s && s.state === "failed") { $("reelMsg").textContent = "The reel could not be made: " + (s.error || "unknown error"); $("reelBtn").disabled = false; return; }
   if (s && s.state === "rendering") $("reelMsg").textContent = s.total ? "Drawing the reel: frame " + (s.done || 0) + " of " + s.total + "…" : "Starting the studio GPU…";
+  if (!s || s.state === "none") { REEL.idle = (REEL.idle || 0) + 1; if (REEL.idle > 36) { $("reelMsg").textContent = "The studio did not start. Tap the button to try again."; $("reelBtn").disabled = false; return; } } else REEL.idle = 0;
   REEL.t = setTimeout(() => reelPoll(job, k), 5000);
 }
 $("reelBtn").onclick = async () => {
-  const job = cur, k = V3.k || 0; reelStop(); REEL.job = job; REEL.k = k; show("reelVid", false);
+  const job = cur, k = V3.k || 0; reelStop(); REEL.job = job; REEL.k = k; REEL.idle = 0; show("reelVid", false);
   $("reelBtn").disabled = true; $("reelMsg").textContent = "Starting the studio GPU…";
   try {
     const r = await fetch("api/studio/" + job + "/" + k, { method:"POST", headers:H() });
+    if (r.status === 409) { $("reelMsg").textContent = "The studio is drawing another reel. Try again when that one is done."; $("reelBtn").disabled = false; return; }
     if (!r.ok) { $("reelMsg").textContent = "The studio could not be started. Try again in a minute."; $("reelBtn").disabled = false; return; }
   } catch(e) { $("reelMsg").textContent = "No connection. Try again."; $("reelBtn").disabled = false; return; }
   reelPoll(job, k);

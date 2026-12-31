@@ -812,6 +812,8 @@ def web():
         r = _call(f"{far}/render/{job}/{n}", timeout=120)
         if not r:
             raise HTTPException(503, "The studio could not be started. Try again in a minute.")
+        if r.get("state") == "busy":                           # one reel at a time on a studio GPU; nothing was started for this swing
+            raise HTTPException(409, "The studio is drawing another reel. Try again when that one is done.")
         return r
 
     @api.get("/api/studio/{job}/{n}")
@@ -823,9 +825,13 @@ def web():
                 raise HTTPException(404, "Not ready")
             return FileResponse(vp, media_type="video/mp4", filename="groundies-studio-reel.mp4")
         try:
-            return json.load(open(sp))
+            st = json.load(open(sp))
         except (OSError, ValueError):
-            return {"state": "none"}
+            st = None
+        if CODE_DIR not in sys.path:
+            sys.path.insert(0, CODE_DIR)
+        import studio_post                                     # no Blender in it: only the rule for a reel that stopped part-way
+        return studio_post.status_view(st, time.time(), os.path.exists(vp))
 
     @api.get("/api/study/{job}")
     def study(job: str, x_access_code: str = Header(None)):
@@ -1132,19 +1138,23 @@ def studio():
                 raise RuntimeError("drawing failed: " + open(f"{out}.log").read()[-600:])
             meta = json.load(open(f"{out}/meta_{f0:05d}.json"))
             meta["first_all"] = f0; meta["paddle_carried_out"] = [k for i in meta.get("paddle_carried", []) for k in range(i * STUDIO_SUB, (i + 1) * STUDIO_SUB)]
-            ev = None
-            try:
-                hits = [e for e in json.load(open(f"{d}/shots.json")).get("events", []) if e.get("event") == "hit"]
-                ev = hits[n] if n < len(hits) else None
-            except Exception:
-                pass
             if CODE_DIR not in sys.path:
                 sys.path.insert(0, CODE_DIR)
             import studio_post
+            # The numbers shown must be this swing's own. The scene sits in its clip's folder beside that clip's
+            # shots.json, whose frames count from the clip's start as the scene's do; the hit is matched by frame.
+            ev = None
+            try:
+                clip_dir = os.path.dirname(f"{d}/{name}")
+                at = head["a0"] + hit if head.get("a0") is not None else None
+                ev = studio_post.pick_event(json.load(open(f"{clip_dir}/shots.json")).get("events", []), at)
+            except Exception:
+                pass
             info = studio_post.compose(out, vp + ".part.mp4", ev, meta, fps=STUDIO_FPS)
             os.replace(vp + ".part.mp4", vp)
             put(sp, state="done", done=total, seconds=round(time.time() - t0), device=meta.get("device"), info=info,
-                paddle_carried=len(meta.get("paddle_carried", [])), ball_note=meta.get("ball_note"))
+                paddle_carried=len(meta.get("paddle_carried", [])), ball_note=meta.get("ball_note"), ball_why=meta.get("ball_why"),
+                numbers_from_frame=ev.get("frame") if ev else None)
         except Exception as e:
             put(sp, state="failed", error=f"{type(e).__name__}: {e}"[-900:], seconds=round(time.time() - t0))
         finally:
@@ -1165,11 +1175,21 @@ def studio():
         if not 0 <= n < len(names) or not re.fullmatch(r"(w\d+/)?scene_\d+\.bin", names[n]) or not os.path.exists(f"{JOBS}/{job}/{names[n]}"):
             raise HTTPException(404, "No such swing")
         sp, vp = f"{JOBS}/{job}/studio_{n}.json", f"{JOBS}/{job}/studio_{n}.mp4"
+        try:                                                   # another studio container may already be on this very reel
+            st = json.load(open(sp))
+            if st.get("state") == "rendering" and time.time() - st.get("updated", 0) < 120 or st.get("state") == "done" and os.path.exists(vp):
+                return st
+        except (OSError, ValueError):
+            pass
         if not busy.acquire(blocking=False):
             return {"state": "busy"}
-        me = _urls()[1].replace("-analyze.", "-studio.")
-        st = put(sp, state="rendering", done=0, total=0, error=None)
-        threading.Thread(target=work, args=(job, n, names[n], sp, vp, me), daemon=True).start()
+        try:
+            me = _urls()[1].replace("-analyze.", "-studio.")
+            st = put(sp, state="rendering", done=0, total=0, error=None)
+            threading.Thread(target=work, args=(job, n, names[n], sp, vp, me), daemon=True).start()
+        except Exception:
+            busy.release()                                     # or this container would answer 'busy' for the rest of its life
+            raise
         return st
 
     return api
