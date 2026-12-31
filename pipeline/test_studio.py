@@ -224,3 +224,16 @@ class Words(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Grip(unittest.TestCase):
+    def test_only_the_holding_hand_is_closed(self):
+        h = np.zeros(108, np.float32); g = fitbody.with_grip(h, right=True)
+        self.assertTrue(np.allclose(g[:54], 0)); self.assertTrue(np.allclose(g[54:], fitbody.GRIP_SHARE * fitbody.GRIP))
+        both = fitbody.with_grip(h, left=True, right=True); self.assertTrue(np.allclose(both[:54], both[54:]))
+
+    def test_no_paddle_no_change(self):
+        h = np.random.RandomState(0).rand(108).astype(np.float32); self.assertTrue(np.allclose(fitbody.with_grip(h), h))
+
+    def test_the_grip_is_one_hand_of_settings(self):
+        self.assertEqual(fitbody.GRIP.shape, (54,)); self.assertLess(float(np.abs(fitbody.GRIP).max()), 2.0)

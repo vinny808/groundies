@@ -204,11 +204,8 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
             r = res[p] if p < len(res) else None
             for k in keys:
                 acc[k][p].append(np.asarray(r[k], np.float32) if r is not None else acc[k][p][-1])
-            if not scout:
-                try:
-                    fit_acc[p].append(fitbody.fit_vertices(_M["mdl"].head_pose, r) if r is not None else fit_acc[p][-1])
-                except Exception as e:                   # the studio look is an extra: never lose a clip over it
-                    out.setdefault("fit_error", f"{type(e).__name__}: {e}"[:300])
+            if not scout:                                # kept for the fit body, which is made once the paddle outlines say which hand holds it
+                fit_acc[p].append({k_: np.asarray(r[k_], np.float32) for k_ in fitbody.POSE_KEYS} if r is not None else (fit_acc[p][-1] if fit_acc[p] else None))
     out["body_secs"] = round(time.time() - t0, 1)
     out["body_secs_per_player_frame"] = round((time.time() - t0) / (T * P), 3)
     faces = np.asarray(est.faces)
@@ -288,14 +285,26 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
         out["paddle_track_secs"] = round(time.time() - t0, 1)
         out["paddle_frames"] = [int((masks[p].reshape(T, -1).sum(1) > 20).sum()) for p in range(P)]
 
+    # The same pose on the standard athletic body, with the hand that holds the paddle closed round the handle.
+    fit_v = None
+    if not scout and all(len(fit_acc[p]) == T for p in range(P)) and T:
+        try:
+            import paddle_seed as PS_
+            fit_v = []; grips = []
+            for p in range(P):
+                hold = PS_.holders(masks[p], K2[p]); grips.append(int(sum(1 for a_ in hold if any(a_))))
+                fit_v.append(np.stack([fitbody.fit_vertices(_M["mdl"].head_pose, fit_acc[p][i], left=hold[i][0], right=hold[i][1]) for i in range(T)]))
+            fit_v = np.stack(fit_v).astype(np.float16); out["grip_frames"] = grips
+        except Exception as e:                           # the studio look is an extra: never lose a clip over it
+            fit_v = None; out["fit_error"] = f"{type(e).__name__}: {e}"[:300]
+
     progress('Saving')
     # 6. Save. Paddle outlines are at half resolution, bit-packed.
     os.makedirs(f"{clip_dir}/out", exist_ok=True)
     np.savez_compressed(
         f"{clip_dir}/out/shot.npz", faces=faces, boxes=boxes, masks=np.packbits(masks, axis=-1),
         mshape=np.array(masks.shape), WH=np.array([W, H]),
-        **({"fit_vertices": np.stack([np.stack(fit_acc[p]) for p in range(P)]).astype(np.float16)}
-           if all(len(fit_acc[p]) == T for p in range(P)) and T else {}),
+        **({"fit_vertices": fit_v} if fit_v is not None else {}),
         **{k: np.stack([np.stack(acc[k][p]) for p in range(P)]).astype(np.float16 if k == "pred_vertices" else np.float32)
            for k in keys})
     out["npz_mb"] = round(os.path.getsize(f"{clip_dir}/out/shot.npz") / 1e6, 1)
