@@ -18,7 +18,7 @@ SUB = int(os.environ.get("STUDIO_SUB", "2"))                 # output frames per
 RES = [int(v) for v in os.environ.get("STUDIO_RES", "1080x1920").split("x")]
 SAMPLES = int(os.environ.get("STUDIO_SAMPLES", "48"))
 COBALT = (0.045, 0.15, 0.52); KIT = (0.86, 0.85, 0.80); SHORTS = (0.012, 0.02, 0.05); SOLE = (1.0, 0.45, 0.08)
-COURT = (0.009, 0.038, 0.14); APRON = (0.012, 0.035, 0.085); LINE = (0.9, 0.9, 0.86); BALL = (0.72, 0.85, 0.06)
+COURT = (0.004, 0.016, 0.058); APRON = (0.012, 0.035, 0.085); LINE = (0.9, 0.9, 0.86); BALL = (0.72, 0.85, 0.06)
 HAND_R, HAND_L = (41, 65), (77, 101)                        # main-joint ranges of the right and left hand
 PADDLE_C = 0.235                                             # grip point to the middle of the face, metres (as in study.paddle_tris)
 
@@ -109,12 +109,12 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
     import bpy
     from mathutils import Matrix, Vector
     h, V, tri = load(scene_path); g = np.load(garments_path); joint = g["joint"].astype(int)
-    G = {k: g[k].astype(np.float32) / 255 for k in ("shirt", "shorts", "shoe", "sock")}
+    G = {k: g[k].astype(np.float32) / 255 for k in ("shirt", "shorts", "shoe", "sock", "sole")}
     hit = int(h["hit"]); F = len(V); V = smooth_time(V, hit)
     pose, carried = paddle_poses(h, V, joint)
     n_out = (F - 1) * SUB + 1; t = np.arange(n_out, dtype=np.float32) / SUB
     first = 0 if first is None else max(0, first); last = n_out - 1 if last is None else min(n_out - 1, last)
-    floor = 0.0                                              # the scene file already stands the player on y = 0
+    floor = float(np.median(V[:, :, 1].min(1)))              # the planted foot, most of the swing: a lunge or a hop must not sink or float the player
     # neighbours, to round the toes into a shoe
     shoe_v = np.where(G["shoe"] > 0.5)[0]; nb = {int(v): set() for v in shoe_v}
     for a, b_, c in tri[np.isin(tri, shoe_v).all(1)]:
@@ -127,7 +127,7 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
         P_ = X[shoe_v]
         for _ in range(6):
             P_ = 0.5 * P_ + 0.5 * np.stack([P_[r].mean(0) for r in rows])
-        X[shoe_v] = P_ + normals(X, tri)[shoe_v] * 0.006
+        X[shoe_v] = P_ + normals(X, tri)[shoe_v] * 0.010
         lift = 0.007 * G["shirt"] + 0.011 * G["shorts"] + 0.003 * G["sock"]
         return X + n * lift[:, None]
 
@@ -163,7 +163,7 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
             nt.links.new(prev_c, mc.inputs[6]); nt.links.new(prev_r, mr.inputs[2])
         return mc.outputs[2], mr.outputs[0]
 
-    for name, colour, r in (("sock", KIT, 0.9), ("shorts", SHORTS, 0.8), ("shirt", KIT, 0.85), ("shoe", KIT, 0.45)):
+    for name, colour, r in (("sock", KIT, 0.9), ("shorts", SHORTS, 0.8), ("shirt", KIT, 0.85), ("shoe", KIT, 0.45), ("sole", SOLE, 0.6)):
         col, rough = layer(col, rough, name, colour, r)
     nt.links.new(col, pb.inputs["Base Color"]); nt.links.new(rough, pb.inputs["Roughness"])
     if "Sheen Weight" in pb.inputs: pb.inputs["Sheen Weight"].default_value = 0.25
@@ -202,12 +202,19 @@ def build(scene_path, garments_path, out_dir, first=None, last=None):
         bpy.ops.mesh.primitive_plane_add(size=1); ln = bpy.context.object; ln.matrix_world = Matrix.Translation(Vector(c0.tolist())) @ rot @ Matrix.Translation(off)
         ln.scale = (sx, sy, 1); ln.data.materials.append(mat("line", LINE, 0.9, spec=0.08))
 
-    top = float(bl(V)[:, :, 2].max() - floor); ctr = Vector((float(c0[0]), float(c0[1]), top * 0.47))
+    # Frame the swing: everything drawn (body, paddle) between 24% and 82% of the frame's height, clear of the words.
+    src0, src1 = int(first // SUB), min(F - 1, int(math.ceil(last / SUB)))
+    pts = bl(V[src0:src1 + 1, ::7]).reshape(-1, 3).astype(np.float64); pts[:, 2] -= floor
+    if pose is not None:
+        tip = bl(pose[src0:src1 + 1, 0] + pose[src0:src1 + 1, 1] * (PADDLE_C + 0.13)).astype(np.float64); tip[:, 2] -= floor; pts = np.concatenate([pts, tip])
+    right = np.array([math.cos(a), math.sin(a), 0.0]); u = (pts - c0) @ right; z_lo, z_hi = 0.0, float(pts[:, 2].max())
+    u_mid = float((u.min() + u.max()) / 2); visible = max((z_hi - z_lo) / 0.58, (u.max() - u.min()) / 0.84 / (RES[0] / RES[1]))
     cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam")); sc.collection.objects.link(cam); sc.camera = cam; cam.data.lens = 72
-    reach = float(np.linalg.norm((bl(V).reshape(-1, 3) - c0)[:, :2], axis=1).max())
-    dist = max(top / 0.50, 2 * reach * 1.2 / 0.5625) / 0.5          # the body about half the frame's height, the whole swing inside its width
-    cam.location = ctr + Vector((math.sin(a) * dist, -math.cos(a) * dist, 0.28))
-    cam.rotation_euler = (ctr + Vector((0, 0, 0.22)) - cam.location).to_track_quat("-Z", "Y").to_euler()
+    dist = visible / (2 * math.tan(math.atan(18 / 72)))
+    ctr = Vector((float(c0[0] + right[0] * u_mid), float(c0[1] + right[1] * u_mid), (z_lo + z_hi) / 2))
+    aim = ctr + Vector((0, 0, 0.03 * visible))
+    cam.location = aim + Vector((math.sin(a) * dist, -math.cos(a) * dist, 0.30)); top = z_hi
+    cam.rotation_euler = (aim - cam.location).to_track_quat("-Z", "Y").to_euler()
     r3 = Matrix.Rotation(a, 3, "Z")
     def light(loc, e, size, colour=(1, 1, 1)):
         l = bpy.data.lights.new("l", "AREA"); l.energy = e; l.size = size; l.color = colour

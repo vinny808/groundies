@@ -45,7 +45,7 @@ ARM_R_UP, ARM_L_UP = (39, 69, 70, 71, 72, 73), (75, 105, 106, 107, 108, 109)
 
 
 def garments(rest, skin_joint, joints):
-    """How much of each garment covers each point, 0 to 1 with a soft edge: dict(shirt, shorts, shoe, sock).
+    """How much of each garment covers each point, 0 to 1 with a soft edge: dict(shirt, shorts, shoe, sock, sole).
     rest: points x 3 in the standing pose (y up, metres); skin_joint: each point's main joint; joints: 127 x 3."""
     y = rest[:, 1]; ramp = lambda v, lo, hi: np.clip((v - lo) / (hi - lo), 0, 1)
     j = np.asarray(skin_joint); isin = lambda g: np.isin(j, g)
@@ -66,4 +66,5 @@ def garments(rest, skin_joint, joints):
     shirt = np.where(head, 1 - ramp(y, collar - 0.006, collar + 0.006), shirt)
     shoe = np.where(foot | leg, 1 - ramp(y, ank_y - 0.045, ank_y - 0.035), 0.0)
     sock = np.where(leg | foot, (1 - ramp(y, ank_y + 0.07, ank_y + 0.08)) * (1 - shoe), 0.0)
-    return dict(shirt=shirt.astype(np.float32), shorts=shorts.astype(np.float32), shoe=shoe.astype(np.float32), sock=sock.astype(np.float32))
+    sole = shoe * (1 - ramp(y, float(rest[:, 1].min()) + 0.022, float(rest[:, 1].min()) + 0.030))
+    return dict(shirt=shirt.astype(np.float32), shorts=shorts.astype(np.float32), shoe=shoe.astype(np.float32), sock=sock.astype(np.float32), sole=sole.astype(np.float32))
