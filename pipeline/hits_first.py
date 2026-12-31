@@ -517,6 +517,14 @@ def add_swing_events(d):
     swings (marked by a 'scouted' file) and for a fallback clip analysed because no hit was confirmed.
     Returns how many were added."""
     marked = os.path.exists(f"{d}/scouted") or os.path.exists(f"{d}/unconfirmed")
+    # A planned window whose shots.py found no hit still has to be shown.
+    if not marked and os.path.exists(f"{d}/shots.json") and os.path.exists(f"{d}/hints.json"):
+        try:
+            ev = json.load(open(f"{d}/shots.json")).get("events", [])
+            if not any(e.get("event") == "hit" for e in ev):
+                marked = True
+        except Exception:
+            marked = False
     if not (marked and os.path.exists(f"{d}/shots.json") and os.path.exists(f"{d}/hints.json")):
         return 0
     sj = json.load(open(f"{d}/shots.json")); ev = sj.setdefault("events", []); hits = [e for e in ev if e.get("event") == "hit"]; n = 0

@@ -128,4 +128,4 @@ three.js, the fonts, and the human mesh are bundled with the page.
 
 ## GPU pipeline
 
-The rented-GPU route (3D bodies and paddles for up to four players, ball tracking, hits, bounces, shot table and ball speed) lives in [`pipeline/`](pipeline/README.md). It is separate from the phone-only page and not wired into it yet.
+The rented-GPU route (3D bodies and paddles for up to four players, ball tracking, hits, bounces, shot table and ball speed) lives in [`pipeline/`](pipeline/README.md). It is separate from the phone-only page and not wired into it yet. An optional HD content reel (`pipeline/HD.md`) draws a studio mannequin from those same meshes when a hit is exported to post.

@@ -24,10 +24,18 @@ def prep():
         for q in range(e['frame']-2,e['frame']+3): pins[e['player']][q]=dv
     fits=[]; rep=[]; free=[SL.fit_paddle(K[p],masks[p],f,W,H) if pins[p] else None for p in range(P)]
     for p in range(P):
-        R=SL.fit_paddle(K[p],masks[p],f,W,H,pins=pins[p]); fits.append(R)
+        R=SL.fit_paddle(K[p],masks[p],f,W,H,pins=pins[p])
+        if R is None:
+            # Outline never tracked: keep a paddle on the hand and forearm so the
+            # breakdown can still be drawn. The pose is the arm, not an invented swing.
+            R=SL.hand_paddle(K[p])
+        fits.append(R)
         if R is None: rep.append(None); continue
-        R['G']=R['G']+(cam_s[p]-cam[p]); o=[x for x in R['obs'] if x]
-        rep.append(dict(paddle_hand=R['dom'],frames_with_outline=int(R['measured'].sum()),tip_beyond_reach=sum(x['clamped'] for x in o),outline_len_px=round(float(np.median([x['La'] for x in o]))),outline_wid_px_med_max=[round(float(np.median([x['Wa'] for x in o]))),round(float(max(x['Wa'] for x in o)))]))
+        R['G']=R['G']+(cam_s[p]-cam[p]); o=[x for x in R.get('obs',[]) if x]
+        if o:
+            rep.append(dict(paddle_hand=R['dom'],frames_with_outline=int(R['measured'].sum()),tip_beyond_reach=sum(x['clamped'] for x in o),outline_len_px=round(float(np.median([x['La'] for x in o]))),outline_wid_px_med_max=[round(float(np.median([x['Wa'] for x in o]))),round(float(max(x['Wa'] for x in o)))]))
+        else:
+            rep.append(dict(paddle_hand=R['dom'],frames_with_outline=0,tip_beyond_reach=0,outline_len_px=None,outline_wid_px_med_max=None,from_hand=True))
     # floor from every player's lowest points (camera assumed still for the shot)
     feet=np.concatenate([np.stack([v[np.argsort(-v[:,1])[:40]].mean(0) for v in V[p]]) for p in range(P)]); best=None
     for th in np.radians(np.arange(-60,60.5,0.5)):
@@ -100,7 +108,8 @@ def prep():
                   swing_time_s=round((fh-st)/FPS,2) if FPS else None,hand_speed_is_real=bool(FPS))
         hand_out['hits'].append(hrec); e_.update({k_:v_ for k_,v_ in hrec.items() if k_!='frame'})
         near=[h_ for h_ in hits if h_['player']==p and abs(h_['frame']-fh)<=3]; dv_=(np.array(near[0]['v_after'])-np.array(near[0]['v_before'])) if near else None
-        fr=face_at(p,fh,dv_); FACE[int(fh)]=(p,fr); e_.update(fr)
+        if fits[p] is not None and 'vh' in fits[p]:
+            fr=face_at(p,fh,dv_); FACE[int(fh)]=(p,fr); e_.update(fr)
     json.dump(hand_out,open(f'{D}/hand.json','w'),indent=1); print('hand',json.dumps(hand_out['players']),json.dumps(hand_out['hits']))
     if cs and os.path.exists(f'{D}/shots.json'):
         try:
@@ -120,7 +129,7 @@ def prep():
     ft=[]                                                                                           # the video says what the shot table says
     for h_ in hits:
         m_=[q for q,(p_,_) in FACE.items() if p_==h_['player'] and abs(q-h_['frame'])<=3]
-        ft.append(FACE[min(m_,key=lambda q:abs(q-h_['frame']))][1]['face_text'] if m_ else face_at(h_['player'],h_['frame'],np.array(h_['v_after'])-np.array(h_['v_before']))['face_text'] if fits[h_['player']] is not None else 'paddle not found')
+        ft.append(FACE[min(m_,key=lambda q:abs(q-h_['frame']))][1]['face_text'] if m_ else (face_at(h_['player'],h_['frame'],np.array(h_['v_after'])-np.array(h_['v_before']))['face_text'] if fits[h_['player']] is not None and 'vh' in fits[h_['player']] else 'paddle not found'))
     np.savez(TMP+'/game_scene.npz',fps=np.array(FPS or 0.0),hlab=np.array(hl+['']),ftxt=np.array(ft+['']),bnc=np.array([b_['frame'] for b_ in evs if b_['kind']=='bounce'],int),crop=crop,gc=gc,ballS=Sb,Cm=np.array(Cm),hits=hf,faces=faces,WH=np.array([W,H]),focal=f,centre=centre,P=P,dist=dist,upb=(up_body@Mw.T).astype(np.float32),
              **{f'{k}{p}':pad[p][k] for p in range(P) if pad[p] for k in pad[p]},has=np.array([pad[p] is not None for p in range(P)]),
              **{f'Kw{p}':tw(K[p]).astype(np.float32) for p in range(P)},

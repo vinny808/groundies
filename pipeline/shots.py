@@ -51,10 +51,15 @@ def analyse(D,clip,ref,fps=None):
             if not np.isfinite(ball[f,0]): continue
             for p in range(masks.shape[0]):
                 ys,xs=np.where(masks[p,f])
-                if len(xs)<5: continue
-                d=float(np.hypot(xs*2.0-ball[f,0],ys*2.0-ball[f,1]).min())
+                if len(xs)>=5:
+                    d=float(np.hypot(xs*2.0-ball[f,0],ys*2.0-ball[f,1]).min())
+                else:
+                    # No paddle outline: the ball at the paddle hand still counts.
+                    wr=K2[p,f,41]; wl=K2[p,f,62]
+                    d=float(min(np.hypot(*(wr-ball[f])), np.hypot(*(wl-ball[f]))))
                 if best is None or d<best[0]: best=(d,f,p)
-        if best and best[0]<24*W/1280:
+        gap_max = 24*W/1280 if masks[0].reshape(T,-1).sum() > 20 else 48*W/1280
+        if best and best[0]<gap_max:
             d,f,p=best; fit=lambda idx:(np.array([np.polyfit(idx,S[idx,0],1)[0],np.polyfit(idx,S[idx,1],1)[0]]) if len(idx)>=3 else np.zeros(2))
             b_=[q for q in range(f-6,f) if q>=0 and np.isfinite(S[q,0])]; a_=[q for q in range(f+1,f+7) if q<T and np.isfinite(S[q,0])]
             ev=[e for e in ev if abs(e['frame']-f)>6]+[dict(frame=int(f),kind='hit',player=int(p),paddle_gap_px=round(d,1),v_before=[round(float(v),1) for v in fit(b_)],v_after=[round(float(v),1) for v in fit(a_)],change=0.0,confirmed_by='ball at paddle')]

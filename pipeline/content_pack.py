@@ -204,6 +204,15 @@ def export_pack(job, out_dir=None):
             except Exception as e:
                 open(os.path.join(dest, "teach_error.txt"), "w").write(str(e)[:400])
                 teach = None
+            hd = None
+            if os.environ.get("GROUNDIES_HD") == "1":
+                hd = os.path.join(dest, "hd.mp4")
+                try:
+                    import hd_render
+                    hd_render.render_hit(folder, clip, hd)
+                except Exception as e:
+                    open(os.path.join(dest, "hd_error.txt"), "w").write(str(e)[:400])
+                    hd = None
             split = None
             if teach and os.path.exists(teach):
                 split = os.path.join(dest, "split.mp4")
@@ -225,6 +234,7 @@ def export_pack(job, out_dir=None):
                 voice=voice,
                 files=dict(vertical=f"{name}/vertical.mp4",
                            teach=f"{name}/teach.mp4" if teach else None,
+                           hd=f"{name}/hd.mp4" if hd else None,
                            split=f"{name}/split.mp4" if split else None,
                            caption=f"{name}/caption.txt",
                            shot=f"{name}/shot.json"),

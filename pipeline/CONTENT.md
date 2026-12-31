@@ -14,6 +14,7 @@ Each hit folder contains:
 |---|---|
 | `vertical.mp4` | 1080×1920 crop of the source clip, zoomed on the hitter |
 | `teach.mp4` | Teaching-look 3D reel of the same hit |
+| `hd.mp4` | Studio HD reel (1080×1920, 60 fps), only when `GROUNDIES_HD=1` |
 | `split.mp4` | Source crop stacked over the teaching reel |
 | `caption.txt` | Suggested caption from the shot table, including confident mechanics labels |
 | `shot.json` | Shot-table row. Paddle face angle is included only when the outline is a close-up |

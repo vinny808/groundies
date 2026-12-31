@@ -84,6 +84,7 @@
         <div><label>Length (seconds, up to <span id="maxv">__WHOLE_MAX__</span>)</label><input type="number" id="len" min="1" step="0.1" value="30" inputmode="decimal"></div>
       </div>
       <label class="check"><input type="checkbox" id="slowmo"><span>This video is already slow motion (a replay or slow-mo recording). Leave off for normal-speed video.</span></label>
+      <label class="check"><input type="checkbox" id="hd"><span>Also make an HD content reel of each hit (studio mannequin, 1080×1920, 60 fps). Extra GPU time; leave off unless you are exporting clips to post.</span></label>
       <div id="whoBox">
         <label class="check"><input type="checkbox" id="everyone"><span>Follow every player and show all their swings. Much slower: about 28 minutes for a 43-second clip in testing. Tapping one player below is quicker.</span></label>
         <button class="ghost" id="whoPick">Choose which player to follow (optional)</button>
@@ -118,6 +119,7 @@
       <button class="ghost hidden" data-which="steps" id="stepsTab">Teaching steps</button>
       <button class="ghost hidden" data-which="viewer" id="viewerTab">3D: your own angle</button>
       <button class="ghost hidden" data-which="compare" id="compareTab">Compare two hits</button>
+      <button class="ghost hidden" data-which="hd" id="hdTab">HD reel</button>
     </div>
     <div id="viewer" class="hidden">
       <canvas id="v3d" style="width:100%; aspect-ratio:1/1; border-radius:10px; background:#10141a; display:block; touch-action:none;"></canvas>
@@ -153,6 +155,8 @@
       <div class="wheel" id="cWheel" role="slider" tabindex="0" aria-label="Drag to move both swings"><div class="mark"></div></div>
       <div id="cmpDiff" class="msg dim"></div>
     </div>
+    <button class="ghost hidden" id="makeHd">Make HD content reel</button>
+    <div id="hdMsg" class="msg dim"></div>
     <button class="ghost" id="save">Save to your phone</button>
     <div id="saveMsg" class="msg dim"></div>
     <div id="summary" class="msg dim"></div>
@@ -172,6 +176,7 @@
 </main>
 <script>
 const ANALYZE_URL = "__ANALYZE_URL__";
+const HD_URL = "__HD_URL__";
 const MAXES = { hits: __WHOLE_MAX__, clip: __CLIP_MAX__ };
 const $ = id => document.getElementById(id);
 const mem = {};                                   // fallback when storage is unavailable
@@ -309,7 +314,7 @@ $("go").onclick = async () => {
   $("go").disabled = true; show("pickCard", false); show("libCard", false); show("progCard"); show("resCard", false); asked = {}; awake(true);
   $("progTitle").textContent = "Uploading"; $("progStep").className = "msg"; $("progStep").textContent = "Uploading " + (f.size/1e6).toFixed(0) + " MB"; $("progBar").style.width = "0%"; $("progTime").textContent = ""; t0 = Date.now();
   try {
-    const q = new URLSearchParams({ start:$("start").value||"0", seconds:secs, slowmo:$("slowmo").checked?1:0, mode:m, name:f.name });
+    const q = new URLSearchParams({ start:$("start").value||"0", seconds:secs, slowmo:$("slowmo").checked?1:0, mode:m, name:f.name, hd:$("hd").checked?1:0 });
     if (!who && m === "hits" && $("everyone").checked) q.set("everyone", "1");
     if (who && m === "hits") { q.set("who_x", who.x.toFixed(4)); q.set("who_y", who.y.toFixed(4)); q.set("who_t", Math.max(0, who.t - (parseFloat($("start").value) || 0)).toFixed(2)); }
     const { job } = await upload("api/upload?" + q, f, (sent, total) => {
@@ -381,6 +386,9 @@ async function done(job, s) {
     blob = blobs.video = got; $("result").src = urls.video = URL.createObjectURL(blob);
   }
   show("which", !!m.study && !m.no_video); show("viewerTab", !!m.scenes); show("stepsTab", !!m.steps); show("compareTab", !!m.scenes); V3.n = m.scenes || 0; V3.k = 0; V3.cache = {}; show("viewer", false); show("compareBox", false); show("result", !m.no_video);
+  show("makeHd", true); $("hdMsg").textContent = "";
+  fetch("api/hd/" + job, { headers:H() }).then(r => { show("hdTab", r.ok); if (r.ok) show("which", true); }).catch(()=>{});
+  if ($("hd") && $("hd").checked) startHd(job);
   $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o.dataset.which === "video"));
   const secs = Math.round((m.frames || 0) / 30);
   $("summary").textContent = m.mode === "hits" && m.swings != null ? followedText(m, secs) : m.mode === "hits"
@@ -443,6 +451,31 @@ function table(d, m) {
   if (missing) $("summary").textContent += " Speed is left blank where the ball's flight couldn't be measured reliably.";
   show("shotsWrap");
 }
+
+async function startHd(job) {
+  $("hdMsg").textContent = "Drawing the HD content reel…";
+  $("makeHd").disabled = true;
+  try {
+    const r = await fetch("api/hd/" + job, { method:"POST", headers:H() });
+    if (!r.ok) throw new Error("HD render did not start");
+    for (let i = 0; i < 180; i++) {
+      await new Promise(ok => setTimeout(ok, 5000));
+      const v = await fetch("api/hd/" + job, { headers:H() });
+      if (v.ok) {
+        blobs.hd = await v.blob(); urls.hd = URL.createObjectURL(blobs.hd);
+        show("hdTab", true); show("which", true);
+        $("hdMsg").textContent = "HD reel is ready.";
+        $("makeHd").disabled = false;
+        return;
+      }
+    }
+    $("hdMsg").textContent = "The HD reel is still drawing. Tap Make HD content reel again in a minute.";
+  } catch (e) {
+    $("hdMsg").textContent = e.message || "The HD reel could not be started.";
+  }
+  $("makeHd").disabled = false;
+}
+$("makeHd").onclick = () => { if (cur) startHd(cur); };
 
 // Two videos of the same hits: the breakdown, and the 3D study (each hit from ten camera views). The study is only
 // fetched when asked for. Save and the frame buttons act on whichever is showing.
