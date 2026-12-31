@@ -37,6 +37,16 @@ app = modal.App("groundies-serve" + SUF)
 gpu_image = modal.Image.from_id("im-GHBOduN3PKspoJMSJJFHxN").pip_install("fastapi[standard]==0.115.6")
 web_image = (modal.Image.debian_slim(python_version="3.11").apt_install("ffmpeg")
              .pip_install("fastapi[standard]==0.115.6", "numpy>=2.0,<3", "opencv-python-headless==5.0.0.93", "scipy>=1.14"))   # OpenCV pinned to the version the ball tracker was developed on: its results shift between versions
+# Headless Blender for the HD content reel. Separate from the SAM image: that image is a frozen id.
+hd_image = (modal.Image.debian_slim(python_version="3.11")
+            .apt_install("ffmpeg", "wget", "xz-utils", "libgl1", "libxrender1", "libxi6", "libxkbcommon0",
+                         "libsm6", "libxfixes3", "libxxf86vm1", "libegl1", "libx11-6")
+            .run_commands(
+                "wget -q https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz -O /tmp/b.tar.xz",
+                "tar -xf /tmp/b.tar.xz -C /opt",
+                "ln -s /opt/blender-4.2.3-linux-x64/blender /usr/local/bin/blender",
+            )
+            .pip_install("fastapi[standard]==0.115.6", "numpy>=1.26,<3", "opencv-python-headless", "pillow"))
 models = modal.Volume.from_name("groundies-models")
 data = modal.Volume.from_name("groundies-data")
 access = modal.Secret.from_name("groundies-access" + SUF)
@@ -60,6 +70,9 @@ WEB_CPU = 4                   # the web machine's reserved cores (was 8): SIDE_B
 WEB_STAYS_S = 300             # seconds the web machine stays up after its last request (was 900)
 # GPU types asked for, in order of preference. GROUNDIES_GPU (set when deploying, e.g. "L4") pins one, to time it against another.
 GPU_TYPES = [g for g in os.environ.get("GROUNDIES_GPU", "").split(",") if g] or ["A10G", "L4", "L40S"]
+# HD reel: L4 is the cheap card that still runs Eevee well; T4 is the fallback. Not measured on Modal yet.
+HD_GPU_TYPES = [g for g in os.environ.get("GROUNDIES_HD_GPU", "").split(",") if g] or ["L4", "T4"]
+HD_HITS_MAX = 4               # content reels per job, to keep the extra GPU bill bounded
 FRAMES_PER_GPU = 300          # frames of work (about a GPU-second each) before another GPU is worth starting: see _extra_gpus
 EXTRA_GPUS = 5                # whole-video mode: hits are analysed on this many more GPUs at once, on top of the first
 SIDE_BY_SIDE = 4              # finishing: this many shots are read, and this many hits drawn, at once
@@ -156,6 +169,16 @@ def _urls():
     except Exception:
         gpu = ""
     return gpu.replace("-analyze.", "-web."), gpu
+
+
+def _hd_url():
+    """HD render function URL, derived from the analyze URL the same way the web URL is."""
+    import json
+    try:
+        gpu = json.load(open(CONFIG)).get("analyze_url", "").rstrip("/")
+    except Exception:
+        gpu = ""
+    return gpu.replace("-analyze.", "-hd.")
 
 
 def _call(url, method="POST", timeout=170):
@@ -518,7 +541,9 @@ def web():
         html = open(f"{CODE_DIR}/page.html").read()
         cfg = json.load(open(CONFIG)) if os.path.exists(CONFIG) else {}
         ver = dict(re.findall(r'(VERSION|UPDATED) = "([^"]+)"', open(f"{CODE_DIR}/version.py").read()))
+        hd = (cfg.get("analyze_url", "") or "").rstrip("/").replace("-analyze.", "-hd.")
         return (html.replace("__ANALYZE_URL__", cfg.get("analyze_url", ""))
+                .replace("__HD_URL__", cfg.get("hd_url", hd))
                 .replace("__CLIP_MAX__", str(int(CLIP_MAX_SECONDS))).replace("__WHOLE_MAX__", str(int(WHOLE_MAX_SECONDS)))
                 .replace("__VERSION__", ver.get("VERSION", "?") + (" (staging)" if STAGE else "")).replace("__UPDATED__", ver.get("UPDATED", "?")))
 
@@ -543,7 +568,7 @@ def web():
 
     @api.post("/api/upload")
     async def upload(request: Request, start: float = 0.0, seconds: float = 8.0, slowmo: int = 0, mode: str = "hits",
-                     who_x: float = -1.0, who_y: float = -1.0, who_t: float = 0.0, everyone: int = 0,
+                     who_x: float = -1.0, who_y: float = -1.0, who_t: float = 0.0, everyone: int = 0, hd: int = 0,
                      name: str = "clip.mp4", x_access_code: str = Header(None)):
         if not _check(x_access_code):
             raise HTTPException(401, "Wrong access code")
@@ -570,7 +595,7 @@ def web():
         if n < 1000:
             raise HTTPException(400, "Empty upload")
         who = [who_x, who_y, max(0.0, who_t)] if 0 <= who_x <= 1 and 0 <= who_y <= 1 else None      # the player the user tapped: share of width, of height, seconds into the chosen stretch
-        json.dump(dict(start=start, seconds=seconds, slowmo=int(bool(slowmo)), mode=mode, input=f"input{ext}", name=name[:120], who=who, everyone=int(bool(everyone))),
+        json.dump(dict(start=start, seconds=seconds, slowmo=int(bool(slowmo)), mode=mode, input=f"input{ext}", name=name[:120], who=who, everyone=int(bool(everyone)), hd=int(bool(hd))),
                   open(f"{d}/params.json", "w"))
         _write_status(job, state="uploaded", step="Uploaded", mode=mode, pct=3, created=time.time(), mb=round(n / 1e6, 1),
                       name=name[:80], seconds=seconds)
@@ -807,6 +832,24 @@ def web():
             raise HTTPException(404, "Not ready")
         return FileResponse(p, media_type="video/mp4", filename="groundies-breakdown.mp4")
 
+    @api.post("/api/hd/{job}")
+    def start_hd(job: str, x_access_code: str = Header(None)):
+        """Ask the HD GPU to draw content reels for a finished job. Does nothing to the analysis."""
+        need(job, x_access_code)
+        hd = _hd_url()
+        if not hd:
+            raise HTTPException(503, "HD render is not configured")
+        _call(f"{hd}/render/{job}", timeout=30)
+        return {"state": "hd_running"}
+
+    @api.get("/api/hd/{job}")
+    def hd_video(job: str, x_access_code: str = Header(None)):
+        need(job, x_access_code)
+        p = f"{JOBS}/{job}/hd.mp4"
+        if not os.path.exists(p):
+            raise HTTPException(404, "Not ready")
+        return FileResponse(p, media_type="video/mp4", filename="groundies-hd.mp4")
+
     return api
 
 
@@ -1031,5 +1074,77 @@ def worker():
         if fault:
             return {"state": "error", "seconds": 0}
         return {"state": "ok" if os.path.exists(f"{wd}/shot.npz") else "skip", "seconds": round(seconds, 1)}
+
+    return api
+
+
+@app.function(image=hd_image, gpu=HD_GPU_TYPES, cpu=4, memory=8192,
+              volumes={"/data": data}, secrets=[access, stage], timeout=2400,
+              max_containers=1, scaledown_window=60, restrict_modal_access=True)
+@modal.asgi_app()
+def hd():
+    """Blender HD content reels. Runs only when the owner asks, not on every analysis."""
+    import json, os, subprocess, sys, time, glob
+    from fastapi import FastAPI, Header, HTTPException
+
+    api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @api.post("/render/{job}")
+    def render(job: str, x_access_code: str = Header(None)):
+        if not _check(x_access_code):
+            raise HTTPException(401, "Wrong access code")
+        if not _job_ok(job):
+            raise HTTPException(404, "No such job")
+        data.reload()
+        d = f"{JOBS}/{job}"
+        if CODE_DIR not in sys.path:
+            sys.path.insert(0, CODE_DIR)
+        env = dict(os.environ, PYTHONPATH=CODE_DIR, GROUNDIES_HD_GPU="1")
+        folders = []
+        plan = os.path.join(d, "plan.json")
+        if os.path.exists(plan):
+            for w in json.load(open(plan)).get("windows", []):
+                wd = os.path.join(d, w["dir"])
+                if os.path.exists(os.path.join(wd, "shot.npz")):
+                    folders.append(wd)
+        elif os.path.exists(os.path.join(d, "shot.npz")):
+            folders.append(d)
+        folders = folders[:HD_HITS_MAX]
+        parts = []
+        timing = []
+        t0 = time.time()
+        for i, wd in enumerate(folders):
+            out = os.path.join(wd, "hd.mp4")
+            if not os.path.exists(out):
+                r = subprocess.run([sys.executable, os.path.join(CODE_DIR, "hd_render.py"), wd, os.path.join(wd, "clip.mp4"), out],
+                                   capture_output=True, text=True, env=env, cwd="/tmp")
+                if r.returncode != 0:
+                    open(os.path.join(wd, "hd_error.txt"), "w").write(((r.stderr or "") + (r.stdout or ""))[-2000:])
+                    continue
+            if os.path.exists(out):
+                parts.append(out)
+                tp = os.path.join(wd, "hd_timing.json")
+                if os.path.exists(tp):
+                    timing.append(json.load(open(tp)))
+        if len(parts) == 1:
+            os.replace(parts[0], os.path.join(d, "hd.mp4")) if parts[0] != os.path.join(d, "hd.mp4") else None
+            if not os.path.exists(os.path.join(d, "hd.mp4")) and os.path.exists(parts[0]):
+                import shutil
+                shutil.copy(parts[0], os.path.join(d, "hd.mp4"))
+        elif len(parts) > 1:
+            lst = os.path.join(d, "hd_concat.txt")
+            open(lst, "w").write("".join(f"file '{p}'\n" for p in parts))
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst,
+                            "-c", "copy", os.path.join(d, "hd.mp4")], check=False)
+        # Two hits: also a side-by-side compare reel.
+        if len(folders) >= 2:
+            subprocess.run([sys.executable, os.path.join(CODE_DIR, "hd_render.py"), "--compare",
+                            folders[0], folders[1], os.path.join(d, "hd_compare.mp4")],
+                           capture_output=True, text=True, env=env, cwd="/tmp")
+        json.dump(dict(seconds=round(time.time() - t0, 1), hits=len(parts), per_hit=timing,
+                       gpu=os.environ.get("GROUNDIES_HD_GPU", "")),
+                  open(os.path.join(d, "hd_timing.json"), "w"), indent=1)
+        data.commit()
+        return {"state": "ok", "hits": len(parts), "seconds": round(time.time() - t0, 1)}
 
     return api

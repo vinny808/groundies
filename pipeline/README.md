@@ -1,6 +1,6 @@
 # Groundies GPU pipeline
 
-**Version 0.15.1** · Last updated 2026-12-31 (set in `version.py`, shown on the breakdown video and in `shots.json`)
+**Version 0.16.0** · Last updated 2026-12-31 (set in `version.py`, shown on the breakdown video and in `shots.json`)
 
 This folder is the rented-GPU route: it takes a short video of a pickleball point and produces 3D bodies,
 3D paddles, the ball's path, each hit and bounce, and a shot table with ball speed. It is separate from the
@@ -20,6 +20,7 @@ No videos, tracking data or model weights are kept in this repo.
 | Court lines, camera, shot table, ball speed | `shots.py`, `speed.py`, `fitball.py` | Any CPU |
 | Per-hit stability, moving into the ball, contact zone | `mechanics.py` | Any CPU |
 | Draw the breakdown video | `render.py` | Any CPU |
+| HD content reel (optional) | `hd_render.py`, `hd_blender.py` | Modal, one GPU (L4, else T4), headless Blender |
 
 ## Hits first (whole videos, cheaply)
 
@@ -396,6 +397,10 @@ is out of sequence. `footwork.py` finds READY, BOUNCE, paddle-back time against 
 
 The page can compare two hits, lined up at contact, with the angle differences listed. Compare uses the saved
 scenes, so it costs no extra GPU.
+
+## HD content reel (0.16.0)
+
+An optional studio reel for hits the owner wants to post. See `HD.md`. It reads the SAM 3D Body mesh already saved for the hit, smooths jitter without moving the contact frame, interpolates to 60 fps, and draws a matte white mannequin, paddle and ball in Blender. It is off by default. The page checkbox, or **Make HD content reel** after a job, starts a separate L4 function. Not yet run on Modal: render seconds per hit, and whether T4 can run Eevee, still need a staging job.
 
 ## Short clips, missed hits, and a blank page (0.15.1)
 
