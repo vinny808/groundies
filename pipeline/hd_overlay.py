@@ -59,12 +59,15 @@ def project_points(pts, cam):
     return np.stack([u, v], -1), z
 
 
-def callout_plan(hit, two_handed=False):
+def callout_plan(hit, two_handed=False, contact=None):
     """Pick a kicker, title, joint and pill from real measurements on this hit."""
     hit = hit or {}
     angles = hit.get("angles") or {}
     curves = angles.get("curves") or {}
-    contact = angles.get("contact")
+    # The reel is built around the study scene's hit. A shots.json contact from a
+    # later swing must not move the callout off that frame.
+    if contact is None:
+        contact = angles.get("contact")
     shoulder = None
     if contact is not None and curves.get("shoulder_turn_deg"):
         frames = angles.get("frames") or []

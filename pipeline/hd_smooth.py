@@ -191,18 +191,26 @@ def lift_ball(ball_xy, paddle_G, f, W, H, contact=None):
     return out.astype(np.float32)
 
 
-def prepare_motion(verts, keypoints, paddle, ball_cam, contact, src_fps, slow=2.0):
+def prepare_motion(verts, keypoints, paddle, ball_cam, contact, src_fps, slow=2.0, scene_paddle=False):
     """Smooth at source rate, then interpolate to 60 fps.
 
     verts: T x V x 3 world
     keypoints: T x K x 3 world
     paddle: dict Gw, Aw, Nw, measured, hand
     ball_cam: T x 3 world (NaN missing)
+    scene_paddle: the pose already comes from the study scene. Keep it. Do not
+    replace an unmeasured fit with a made-up shaft.
     """
     verts_s = smooth_track(verts, contact, 3)
     kps_s = smooth_track(keypoints, contact, 3)
-    G, A, N, measured = steady_paddle(
-        paddle["Gw"], paddle["Aw"], paddle["Nw"], paddle.get("measured"), paddle["hand"], contact)
+    if scene_paddle:
+        G = _as_f32(paddle["Gw"])
+        A = unit(paddle["Aw"]).astype(np.float32)
+        N = unit(paddle["Nw"]).astype(np.float32)
+        measured = np.asarray(paddle.get("measured"), bool) if paddle.get("measured") is not None else np.zeros(len(G), bool)
+    else:
+        G, A, N, measured = steady_paddle(
+            paddle["Gw"], paddle["Aw"], paddle["Nw"], paddle.get("measured"), paddle["hand"], contact)
     ball_s = ball_cam.copy()
     finite = np.isfinite(ball_s[:, 0])
     if finite.sum() >= 3:

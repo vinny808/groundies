@@ -389,10 +389,11 @@ def camera_from_body(verts0, keys0, verts_all=None, extra=None, look_from=None):
     side = np.cross(np.array([0, 1, 0], np.float32), fwd)
     side = side / (np.linalg.norm(side) + 1e-9)
     target = np.array([centre[0], lo[1] + height * 0.48, centre[2]], np.float32)
-    # Close enough that the player fills the portrait frame. The camera follows
-    # the body each frame, still on the real camera's side.
-    dist = max(2.6, height * 2.05)
-    eye = target + fwd * dist + side * dist * 0.28 + np.array([0, 0.06, 0], np.float32)
+    # Far enough that the paddle and the ball stay in the portrait frame.
+    # The camera follows the body, still on the real camera's side.
+    span = float(max(hi[0] - lo[0], hi[2] - lo[2], height))
+    dist = max(5.0, height * 3.4, span * 1.85)
+    eye = target + fwd * dist + side * dist * 0.10 + np.array([0, 0.08, 0], np.float32)
     eye[1] = max(float(eye[1]), float(lo[1] + 0.55))
     return eye.astype(np.float32), target.astype(np.float32)
 
@@ -474,10 +475,19 @@ def main():
         cols = np.asarray(Z["cols"], np.float32)
         nt = body_mat.node_tree
         bsdf = nt.nodes.get("Principled BSDF")
-        attr = nt.nodes.new("ShaderNodeVertexColor")
-        attr.layer_name = "Color"
-        nt.links.new(attr.outputs["Color"], bsdf.inputs["Base Color"])
-        bsdf.inputs["Roughness"].default_value = 0.74
+        # Blender 4.2 (Modal) and 5.x both shade a point colour attribute.
+        try:
+            attr_node = nt.nodes.new("ShaderNodeVertexColor")
+            attr_node.layer_name = "Color"
+            colour_out = attr_node.outputs["Color"]
+        except Exception:
+            attr_node = nt.nodes.new("ShaderNodeAttribute")
+            attr_node.attribute_name = "Color"
+            colour_out = attr_node.outputs["Color"]
+        nt.links.new(colour_out, bsdf.inputs["Base Color"])
+        bsdf.inputs["Roughness"].default_value = 0.78
+        if "Specular IOR Level" in bsdf.inputs:
+            bsdf.inputs["Specular IOR Level"].default_value = 0.06
     else:
         cols = None
 
@@ -491,6 +501,10 @@ def main():
         rgba = np.ones((len(cols), 4), np.float32)
         rgba[:, :3] = np.clip(cols, 0, 1)
         attr.data.foreach_set("color", rgba.reshape(-1))
+        try:
+            body.data.color_attributes.active_color = attr
+        except Exception:
+            pass
 
     pv, pf = paddle_mesh()
     paddle = mesh_object("paddle", pv, pf, mat("paddle", PADDLE_FACE, rough=0.48, spec=0.12))
@@ -533,9 +547,9 @@ def main():
     look_at(cam, tuple(target_b))
 
     # Soft studio: large key, weaker fill, rim. Court stays deep blue.
-    key = add_light("key", tuple(to_bl(eye_w + np.array([-1.1, 2.0, 0.2]))), 260, 1.8, (1.0, 0.98, 0.95))
-    fill = add_light("fill", tuple(to_bl(eye_w + np.array([1.3, 0.5, -0.1]))), 70, 3.2, (0.82, 0.88, 1.0))
-    rim = add_light("rim", tuple(to_bl(target_w + np.array([0.15, 1.6, -1.5]))), 140, 1.4, (1.0, 1.0, 1.0))
+    key = add_light("key", tuple(to_bl(eye_w + np.array([-1.1, 2.0, 0.2]))), 140, 2.2, (1.0, 0.98, 0.95))
+    fill = add_light("fill", tuple(to_bl(eye_w + np.array([1.3, 0.5, -0.1]))), 40, 3.4, (0.82, 0.88, 1.0))
+    rim = add_light("rim", tuple(to_bl(target_w + np.array([0.15, 1.6, -1.5]))), 70, 1.8, (1.0, 1.0, 1.0))
     look_at(key, tuple(target_b))
     look_at(fill, tuple(target_b))
     look_at(rim, tuple(target_b))
@@ -570,6 +584,8 @@ def main():
         body_i = to_bl(verts[i])
         tgt = body_i.mean(0)
         tgt[2] = float(np.percentile(body_i[:, 2], 55))
+        # Keep the paddle in frame when the arm reaches away from the body.
+        tgt = 0.78 * tgt + 0.22 * to_bl(Gw[i])
         off = to_bl(eye_w) - to_bl(target_w)
         cam.location = tuple(tgt + off)
         look_at(cam, tuple(tgt))

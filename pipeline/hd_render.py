@@ -190,7 +190,7 @@ def render_hit(folder, clip=None, out=None, stills_dir=None, frames=None, src_fp
         shutil.rmtree(raw)
     _run_blender(scene_npz, raw)
     cam = json.load(open(os.path.join(raw, "camera.json")))
-    plan = callout_plan(scene.get("hit"), two_handed=scene.get("two_handed"))
+    plan = callout_plan(scene.get("hit"), two_handed=scene.get("two_handed"), contact=scene.get("contact"))
     plan["half_speed"] = slow > 1.01
     over = os.path.join(work, "over")
     if os.path.isdir(over):

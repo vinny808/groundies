@@ -88,30 +88,35 @@ class RealMesh(unittest.TestCase):
         masks = np.unpackbits(Z["masks"], axis=-1)
         self.assertEqual(int(masks.sum()), 0)
 
-    def test_floor_from_feet_stands_the_player_up(self):
-        Z = np.load(os.path.join(STAGE, "w00", "shot.npz"))
-        cam = Z["pred_cam_t"].astype(np.float32)
-        V = Z["pred_vertices"].astype(np.float32) + cam[:, :, None, :]
-        K = Z["pred_keypoints_3d"].astype(np.float32) + cam[:, :, None, :]
-        to_world, Mw, _ = hd_scene.world_from_feet(V, K)
-        Kw = to_world(K[0])
-        up = Kw[:, 0] - 0.5 * (Kw[:, 13] + Kw[:, 14])
-        up = up / np.maximum(np.linalg.norm(up, axis=1, keepdims=True), 1e-9)
-        # Head over ankles should be close to world +Y after the floor fit.
-        self.assertGreater(float(np.median(up[:, 1])), 0.85)
-        self.assertGreater(float(np.median(Kw[:, 0, 1] - 0.5 * (Kw[:, 13, 1] + Kw[:, 14, 1]))), 0.8)
-
-    def test_real_mesh_gets_a_forearm_paddle_when_untracked(self):
-        folder = "/tmp/real_hd" if os.path.exists("/tmp/real_hd/hd_scene/game_scene.npz") else os.path.join(STAGE, "w00")
-        if not os.path.exists(os.path.join(folder, "clip.mp4")) and not os.path.exists(os.path.join(folder, "hd_scene", "game_scene.npz")):
+    def test_study_scene_keeps_the_paddle_on_the_hand(self):
+        folder = "/tmp/real_hd" if os.path.exists("/tmp/real_hd/study_scene/game_scene.npz") or os.path.exists("/tmp/real_hd/hd_scene/game_scene.npz") else os.path.join(STAGE, "w00")
+        if not hd_scene.find_study_scene(folder):
             self.skipTest("needs the study scene built from the real clip")
         scene = hd_scene.load_hit(folder, src_fps=30.0)
-        A = scene["motion"]["Aw"]
-        # Not the old invented horizontal bar [0.05, -0.2, 1] in camera space.
-        self.assertGreater(float(np.median(np.linalg.norm(A, axis=1))), 0.9)
-        self.assertFalse(bool(np.allclose(A[0], A[0] * 0)))  # finite
-        # Shaft direction varies with the arm, or at least is a unit vector.
-        self.assertAlmostEqual(float(np.linalg.norm(A[len(A) // 2])), 1.0, places=3)
+        m = scene["motion"]
+        c = scene["contact"]
+        # Scene paddle grip stays with the paddle hand. The old HD path invented a shaft.
+        dist = np.linalg.norm(m["Gw"][c] - scene["keypoints_src"][c, 41])
+        self.assertLess(float(dist), 0.20)
+        self.assertAlmostEqual(float(np.linalg.norm(m["Aw"][len(m["Aw"]) // 2])), 1.0, places=3)
+        # Video colours, not a grey mannequin: shirt, shorts and a shoe differ.
+        cols = scene["cols"]
+        self.assertGreater(float(cols.std()), 0.08)
+        self.assertGreater(float(cols[:, 0].mean()), float(cols[:, 2].mean()) - 0.05)
+
+    def test_real_clip_ball_meets_the_paddle(self):
+        clip = "/tmp/real_hd/clip.mp4"
+        npz = "/tmp/real_hd/shot.npz"
+        if not (os.path.exists(clip) and os.path.exists(npz)):
+            self.skipTest("needs the real staging clip")
+        import ball_track as BT
+        _, ball, _, _, _ = BT.run(clip, npz)
+        # Frame 5 is the swing: the ball is beside the paddle, not on the head or the floor.
+        self.assertTrue(np.isfinite(ball[5, 0]))
+        self.assertLess(abs(float(ball[5, 0]) - 1300.0), 40.0)
+        self.assertLess(abs(float(ball[5, 1]) - 743.0), 40.0)
+        self.assertTrue(np.isfinite(ball[12, 0]))
+        self.assertGreater(float(ball[12, 1]), 820.0)
 
 
 if __name__ == "__main__":

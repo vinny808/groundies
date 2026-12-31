@@ -108,14 +108,50 @@ def _hand_from_keys(K, p_unused=None):
     return rw, "right"
 
 
+def _scene_ready(path):
+    return bool(path) and os.path.exists(os.path.join(path, "game_scene.npz")) and os.path.exists(os.path.join(path, "gs_Vw.npy"))
+
+
+def find_study_scene(folder):
+    """The scene render.py already wrote for the study and the own-angle viewer."""
+    for cand in (
+        os.path.join(folder, "study_scene"),
+        os.path.join(folder, "hd_scene"),
+        folder,
+        os.environ.get("GROUNDIES_TMP", ""),
+    ):
+        if _scene_ready(cand):
+            return cand
+    return None
+
+
+def save_study_scene(scratch, dest):
+    """Keep the renderer's scene beside the hit so the HD reel can read the same one later."""
+    import shutil
+    if not _scene_ready(scratch):
+        return None
+    os.makedirs(dest, exist_ok=True)
+    for name in ("game_scene.npz", "gs_V.npy", "gs_Vw.npy", "gs_masks.npy"):
+        src = os.path.join(scratch, name)
+        if os.path.exists(src):
+            shutil.copy2(src, os.path.join(dest, name))
+    src_gfr = os.path.join(scratch, "gfr")
+    dst_gfr = os.path.join(dest, "gfr")
+    if os.path.isdir(src_gfr):
+        if os.path.isdir(dst_gfr):
+            shutil.rmtree(dst_gfr)
+        shutil.copytree(src_gfr, dst_gfr)
+    return dest
+
+
 def ensure_study_scene(folder, clip=None):
     """Build the same scratch scene render.py leaves for the 3D study and own-angle viewer."""
     import subprocess
+    found = find_study_scene(folder)
+    if found:
+        return found
     clip = clip or os.path.join(folder, "clip.mp4")
-    scratch = os.path.join(folder, "hd_scene")
-    marker = os.path.join(scratch, "game_scene.npz")
-    if os.path.exists(marker) and os.path.exists(os.path.join(scratch, "gs_Vw.npy")):
-        return scratch
+    scratch = os.path.join(folder, "study_scene")
     if not os.path.exists(clip):
         raise FileNotFoundError(f"{folder}: HD reel needs clip.mp4 to build the study scene")
     os.makedirs(scratch, exist_ok=True)
@@ -125,38 +161,126 @@ def ensure_study_scene(folder, clip=None):
         [os.environ.get("GROUNDIES_PYTHON", "python3"), os.path.join(HERE, "render.py"),
          folder, clip, os.path.join(scratch, "breakdown_hd.mp4"), "30"],
         capture_output=True, text=True, env=env, cwd=folder)
-    if not os.path.exists(marker):
+    if not _scene_ready(scratch):
         raise RuntimeError((r.stderr or r.stdout or "study scene was not written")[-2000:])
     return scratch
 
 
+def _cam_point(S, uv, z):
+    x = (float(uv[0]) - S.W / 2.0) * z / S.f
+    y = (float(uv[1]) - S.H / 2.0) * z / S.f
+    cam_pt = np.array([x, y, z], float)
+    return (cam_pt @ S.M + S.cam_eye).astype(np.float32)
+
+
+def _depth_for_height(S, uv, height, z_hint):
+    """Camera depth that puts this picture point at world height `height`."""
+    best = None
+    for z in np.linspace(max(0.6, z_hint - 3.0), z_hint + 4.0, 80):
+        w = _cam_point(S, uv, float(z))
+        err = abs(float(w[1]) - height)
+        if best is None or err < best[0]:
+            best = (err, float(z), w)
+    return best[1]
+
+
 def _ball_from_scene(S):
-    """Lift the study scene's picture ball into the scene world, at the paddle hand's depth."""
+    """The study scene's picture ball, placed in the scene world with the scene camera.
+
+    The scene stores the ball in the picture (`ballS`), not as a second 3D fit.
+    Depth comes from the same scene: the paddle's camera depth while the ball is
+    at the paddle, and the floor on the scene's bounce frames. The ball is not
+    moved off that picture path.
+    """
     T = S.T
     out = np.full((T, 3), np.nan, np.float32)
     if S.ball is None:
         return out
+    depth = np.full(T, np.nan, np.float32)
+    bounce = set(int(v) for v in (S.bounces or []))
+    reach = 140.0 * (S.W / 1280.0)
     for i in range(min(T, len(S.ball))):
         if not np.isfinite(S.ball[i, 0]):
             continue
-        hand_c = S.to_cam(S.hand[i])
-        z = float(hand_c[2]) if np.isfinite(hand_c[2]) and hand_c[2] > 0.2 else 4.0
-        x = (float(S.ball[i, 0]) - S.W / 2.0) * z / S.f
-        y = (float(S.ball[i, 1]) - S.H / 2.0) * z / S.f
-        cam_pt = np.array([x, y, z], float)
-        out[i] = (cam_pt @ S.M + S.cam_eye).astype(np.float32)
+        paddle_c = S.to_cam(S.G[i])
+        z_pad = float(paddle_c[2]) if np.isfinite(paddle_c[2]) and paddle_c[2] > 0.2 else 4.0
+        puv, _ = study_project(S, S.G[i])
+        near = np.isfinite(puv[0]) and np.hypot(puv[0] - S.ball[i, 0], puv[1] - S.ball[i, 1]) < reach
+        on_floor = False
+        if S.Kw is not None:
+            feet = S.Kw[i, [13, 14]]
+            fuv = [study_project(S, feet[k])[0] for k in (0, 1)]
+            fy = [uv[1] for uv in fuv if np.isfinite(uv[1])]
+            if fy and S.ball[i, 1] > min(fy) - 18.0 * (S.H / 720.0):
+                on_floor = True
+        if near and not on_floor:
+            depth[i] = z_pad
+        elif on_floor or i in bounce:
+            depth[i] = _depth_for_height(S, S.ball[i], 0.037, z_pad)
+        elif near:
+            depth[i] = z_pad
+    known = np.where(np.isfinite(depth))[0]
+    if len(known) == 0:
+        for i in range(min(T, len(S.ball))):
+            if np.isfinite(S.ball[i, 0]):
+                z = float(S.to_cam(S.G[i])[2])
+                depth[i] = z if np.isfinite(z) and z > 0.2 else 4.0
+        known = np.where(np.isfinite(depth))[0]
+    if len(known) >= 1:
+        idx = np.arange(T)
+        filled = np.interp(idx, known, depth[known])
+        for i in range(min(T, len(S.ball))):
+            if np.isfinite(S.ball[i, 0]):
+                out[i] = _cam_point(S, S.ball[i], float(filled[i]))
     return out
+
+
+def study_project(S, X):
+    cam = S.to_cam(np.asarray(X, float).reshape(1, 3))[0]
+    if not np.isfinite(cam[2]) or cam[2] <= 0.05:
+        return np.array([np.nan, np.nan]), cam[2]
+    uv = np.array([S.f * cam[0] / cam[2] + S.W / 2.0, S.f * cam[1] / cam[2] + S.H / 2.0])
+    return uv, float(cam[2])
+
+
+def _sole_y(V, K):
+    ys = []
+    for ank in (13, 14):
+        d = np.linalg.norm(V - K[ank], axis=1)
+        near = V[d < 0.16]
+        if len(near):
+            ys.append(float(near[:, 1].min()))
+    return min(ys) if ys else float(V[:, 1].min())
+
+
+def _plant_on_floor(verts, keys, Gw, ball):
+    """Put the lower shoe on the scene floor without changing the pose."""
+    verts = np.asarray(verts, np.float32).copy()
+    keys = np.asarray(keys, np.float32).copy()
+    Gw = np.asarray(Gw, np.float32).copy()
+    ball = np.asarray(ball, np.float32).copy()
+    for i in range(len(verts)):
+        dy = -_sole_y(verts[i], keys[i])
+        if abs(dy) < 0.004:
+            continue
+        verts[i, :, 1] += dy
+        keys[i, :, 1] += dy
+        Gw[i, 1] += dy
+        if np.isfinite(ball[i, 1]):
+            # A ball already on the floor stays on the floor. An airborne ball
+            # stays with the paddle.
+            if ball[i, 1] <= 0.06:
+                ball[i, 1] = 0.037
+            else:
+                ball[i, 1] += dy
+    return verts, keys, Gw, ball
 
 
 def load_hit(folder, clip=None, src_fps=30.0, slow=2.0):
     """HD motion comes from the study / own-angle scene, not a second body fit."""
     import study
     clip = clip or os.path.join(folder, "clip.mp4")
-    scratch = None
-    for cand in (os.path.join(folder, "hd_scene"), folder, os.environ.get("GROUNDIES_TMP", "")):
-        if cand and os.path.exists(os.path.join(cand, "game_scene.npz")):
-            scratch = cand
-            break
+    scratch = find_study_scene(folder)
     if scratch is None:
         scratch = ensure_study_scene(folder, clip)
     try:
@@ -174,16 +298,22 @@ def load_hit(folder, clip=None, src_fps=30.0, slow=2.0):
     Nw = np.asarray(S.N, np.float32)
     ball_w = _ball_from_scene(S)
     contact = int(S.fh)
+    # The scene floor is y = 0, but this clip's mesh can sit through it, and the
+    # studio court then hides the shoes. Shift each frame so the lower sole rests
+    # on that floor. The pose, the paddle and the ball move together.
+    verts, keys, Gw, ball_w = _plant_on_floor(verts, keys, Gw, ball_w)
     cols = np.asarray(S.cols, np.float32)
     if cols.max() > 1.5:
         cols = cols / 255.0
     # skin() stores BGR from OpenCV frames.
     cols = cols[:, ::-1].copy()
     hit = _hit_row(folder)
+    # Contact is the study scene's hit. The paddle stays the scene paddle, including
+    # frames the outline fit did not confirm: those poses are already the hand.
     motion = prepare_motion(
         verts, keys,
         dict(Gw=Gw, Aw=Aw, Nw=Nw, measured=np.asarray(S.measured, bool), hand=np.asarray(S.hand, np.float32)),
-        ball_w, contact, src_fps, slow=slow,
+        ball_w, contact, src_fps, slow=slow, scene_paddle=True,
     )
     return dict(
         folder=folder, faces=np.asarray(S.faces, np.int32), T=T, src_fps=src_fps, contact=contact,

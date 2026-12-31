@@ -47,7 +47,7 @@ hd_image = (modal.Image.debian_slim(python_version="3.11")
                 "tar -xf /tmp/b.tar.xz -C /opt",
                 "ln -s /opt/blender-4.2.3-linux-x64/blender /usr/local/bin/blender",
             )
-            .pip_install("fastapi[standard]==0.115.6", "numpy>=1.26,<3", "opencv-python-headless", "pillow")
+            .pip_install("fastapi[standard]==0.115.6", "numpy>=1.26,<3", "opencv-python-headless", "pillow", "scipy>=1.14")
             .env({"NVIDIA_DRIVER_CAPABILITIES": "compute,utility,graphics",
                   "NVIDIA_VISIBLE_DEVICES": "all",
                   "GROUNDIES_HD_GPU": "1"}))
@@ -668,6 +668,8 @@ def web():
         env = dict(os.environ, PYTHONPATH=CODE_DIR)
 
         def work():
+            if CODE_DIR not in sys.path:
+                sys.path.insert(0, CODE_DIR)
             p = json.load(open(f"{d}/plan.json"))
             wins = [w for w in p["windows"] if os.path.exists(f"{d}/{w['dir']}/shot.npz")]
             from concurrent.futures import ThreadPoolExecutor
@@ -714,6 +716,12 @@ def web():
                                    capture_output=True, text=True, env=dict(env, GROUNDIES_TMP=scratch), cwd="/tmp")
                     if not os.path.exists(f"{wd}/breakdown.mp4"):
                         open(f"{wd}/render_error.txt", "w").write(((rr.stderr or "") + (rr.stdout or ""))[-2000:])
+                    if os.path.exists(f"{scratch}/game_scene.npz"):
+                        try:
+                            import hd_scene
+                            hd_scene.save_study_scene(scratch, f"{wd}/study_scene")
+                        except Exception:
+                            pass
                     if os.path.exists(f"{scratch}/game_scene.npz") and not os.path.exists(f"{wd}/study.mp4"):
                         # The same hit again as a 3D study from ten camera views, from what the renderer just worked out.
                         # An extra: whatever goes wrong here (too slow, no hit in the scene, a crash) must not cost the
@@ -895,13 +903,20 @@ def web():
                     json.dump(dict(state="ok", finished=time.time(), **{k: result.get(k) for k in ("hits", "seconds", "gpu")}),
                               open(status_path, "w"))
                 else:
-                    detail = None
+                    detail = "HD render returned no result"
                     if isinstance(result, dict):
                         detail = result.get("detail") or result
+                    elif result is not None:
+                        detail = str(result)[:800]
                     json.dump(dict(state="error", finished=time.time(), detail=detail), open(status_path, "w"))
                 data.commit()
-            except Exception:
-                pass
+            except Exception as e:
+                try:
+                    json.dump(dict(state="error", finished=time.time(), detail=f"{type(e).__name__}: {e}"[:800]),
+                              open(status_path, "w"))
+                    data.commit()
+                except Exception:
+                    pass
 
         import threading
         threading.Thread(target=work, daemon=False).start()

@@ -1,6 +1,6 @@
 # HD content reel
 
-`hd_render.py` draws one Modal hit as a 1080×1920, 60 fps studio reel. The body, colours, paddle, ball and camera side come from the same scene the 3D study and the own-angle viewer use (`game_scene.npz` from `render.py`). The HD path only changes the look: dark studio, blue court, studio lights, Cycles on the GPU, no motion blur, and the callout style.
+`hd_render.py` draws one Modal hit as a 1080×1920, 60 fps studio reel. The body, colours, paddle, ball and camera side come from the same scene the 3D study and the own-angle viewer use (`game_scene.npz` from `render.py`). The HD path only changes the look: dark studio, blue court, studio lights, Cycles on the GPU, no motion blur, and the callout style. The picture ball is placed with that scene's camera. If the scene mesh sits through its own floor, each frame is shifted so the lower shoe rests on the floor; the pose, paddle and ball move together.
 
 It does not find hits and it does not refit the body. Motion blur is off.
 
