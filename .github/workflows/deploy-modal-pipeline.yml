@@ -10,32 +10,39 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Deploy to staging (/data/code-test) or production (/data/code)
+        description: Stop after staging and its smoke test, or carry on to production (/data/code)
         required: true
         type: choice
         options:
           - staging
           - production
         default: staging
+      skip_smoke:
+        description: Skip the smoke test (emergencies only; production then gets code no job has run on)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: groundies-modal-${{ github.event_name == 'workflow_dispatch' && inputs.target || 'production' }}
+  group: groundies-modal
   cancel-in-progress: false
 
+# Every deploy goes to staging first, and one real job is run there. Production is only touched if that job passes.
 jobs:
   deploy:
-    name: Sync Volume and refresh Modal app
+    name: Staging, smoke test, then production
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
       # The Groundies Volume and apps live in the Modal environment named "Main" (capital M), not the default "main".
       MODAL_ENVIRONMENT: ${{ vars.MODAL_ENVIRONMENT || 'Main' }}
-      TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'production' }}
+      FINAL_TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'production' }}
+      SKIP_SMOKE: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_smoke || 'false' }}
     steps:
       - name: Check Modal secrets
         run: |
@@ -57,5 +64,38 @@ jobs:
           python -m pip install --upgrade pip
           pip install "modal==1.7.1"
 
-      - name: Sync pipeline, deploy, and verify version
+      - name: Unit tests
+        run: |
+          pip install numpy
+          cd pipeline && python test_mechanics.py
+
+      # The staging app gets a fresh random access code on every run. It is masked in the log, lives only in
+      # this job and in the Modal Secret, and is useless once the next run replaces it.
+      - name: Give staging a fresh access code
+        run: |
+          CODE="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+          echo "::add-mask::${CODE}"
+          modal secret create --force groundies-access-test ACCESS_CODE="${CODE}" >/dev/null
+          echo "SMOKE_CODE=${CODE}" >> "$GITHUB_ENV"
+
+      - name: Deploy to staging
+        env:
+          TARGET: staging
+        run: bash .github/scripts/sync-modal-pipeline.sh
+
+      - name: Smoke test, one real job on staging
+        if: env.SKIP_SMOKE != 'true'
+        run: |
+          # The test clip is kept on the Volume, not in this repo, because it shows real people.
+          if ! modal volume get --force groundies-data /_test/smoke.mp4 smoke.mp4; then
+            echo "No smoke clip on the Volume. Put a 4-second landscape clip with at least one hit at /_test/smoke.mp4 on groundies-data."
+            exit 1
+          fi
+          export GROUNDIES_WEB_URL="$(python3 -c 'import modal; print(modal.Function.from_name("groundies-serve-test", "web").get_web_url())')"
+          python3 .github/scripts/smoke_test.py
+
+      - name: Deploy to production
+        if: env.FINAL_TARGET == 'production'
+        env:
+          TARGET: production
         run: bash .github/scripts/sync-modal-pipeline.sh
