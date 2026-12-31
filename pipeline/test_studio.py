@@ -178,6 +178,7 @@ class Words(unittest.TestCase):
     def test_a_swing_without_a_shot_name_gets_a_plain_title(self):
         self.assertEqual(studio_post.title_for(dict(shot="swing", wing="forehand")), "Forehand swing")
         self.assertEqual(studio_post.title_for(None), "The swing")
+        self.assertEqual(studio_post.title_for(dict(shot="drive or drop", wing="side unclear")), "Drive or drop")
 
     def test_the_numbers_come_from_this_swing_not_the_nth_hit(self):
         ev = [dict(event="bounce", frame=10), dict(event="hit", frame=40, speed_mph=30), dict(event="hit", frame=95, speed_mph=44, unconfirmed=True), dict(event="hit", frame=160, speed_mph=51)]

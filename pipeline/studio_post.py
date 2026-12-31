@@ -105,6 +105,7 @@ def title_for(e):
     if not e:
         return "The swing"
     w = e.get("wing"); s = e.get("shot")
+    w = w if w in ("forehand", "backhand") else None          # "side unclear" is a reading, not a name for the shot
     if s in (None, "swing"):
         return f"{w.capitalize()} swing" if w else "The swing"
     return f"{w.capitalize()} {s}" if w else str(s).capitalize()
@@ -150,7 +151,10 @@ def compose(frames_dir, out_mp4, event=None, meta=None, fps=60, hold_s=1.3, slow
         d = ImageDraw.Draw(im, "RGBA")
         d.text((68 * s, 84 * s), "groundies", font=f_brand, fill=INK)
         lab = slow_label; tw = d.textlength(lab, font=f_sub); d.text((W - 68 * s - tw, 90 * s), lab, font=f_sub, fill=DIM)
-        d.text((68 * s, 190 * s), title, font=f_title, fill=INK)
+        ft = f_title; px = 84
+        while d.textlength(title, font=ft) > W - 136 * s and px > 40:      # a long name is set smaller, never cut off
+            px -= 6; ft = font(int(px * s))
+        d.text((68 * s, 190 * s), title, font=ft, fill=INK)
         at = held or abs(k - hit) <= 2
         phase = ("Contact, not confirmed" if doubt else "Contact") if at else ("Into the ball" if k < hit else "Follow-through")
         d.text((68 * s, 296 * s), phase, font=f_sub, fill=AMBER if at else DIM)
