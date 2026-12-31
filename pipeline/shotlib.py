@@ -19,8 +19,15 @@ def fit_paddle(K,masks,f,W,H,mscale=2.0,pins=None):
     fast=[ids[j] for j in np.argsort(-spd)[:max(8,len(ids)//4)]]
     dom=min(HANDS,key=lambda n: np.median([pre[i][1][n][0] for i in fast])); oth='right' if dom=='left' else 'left'
     vh=hand_velocity(K,dom)
+    # Which hand holds the paddle on each frame: the one the outline is nearer to, settled by a vote over the frames
+    # round it (four either side), because one frame's hand points can be a few centimetres out. A single "paddle
+    # hand" for the whole clip hung the paddle from the wrong hand whenever the body model swapped the player's
+    # left and right, which it does for a player seen from behind (measured: nearer hand left in 54 frames, right in 37).
+    near={i:(dom if pre[i][1][dom][0]<=pre[i][1][oth][0] else oth) for i in ids}; held={}
+    for j,i in enumerate(ids):
+        w=[near[q] for q in ids[max(0,j-4):j+5] if abs(q-i)<=4]; nd=w.count(dom); held[i]=dom if 2*nd>=len(w) else oth
     for i in ids:
-        P,gaps=pre[i]; name=oth if (gaps[dom][0]>0.25*np.sqrt(len(P))*mscale+18 and gaps[oth][0]<10) else dom; d,G,g2=gaps[name]
+        P,gaps=pre[i]; name=held[i]; d,G,g2=gaps[name]
         mu=P.mean(0); Q=P-mu; ev,evec=np.linalg.eigh(np.cov(Q.T)); ax=evec[:,1]
         if (mu-g2)@ax<0: ax=-ax
         nr=np.array([-ax[1],ax[0]]); pa=Q@ax; pw=Q@nr; a_hi,a_lo=np.percentile(pa,[98.5,1.5]); w_hi,w_lo=np.percentile(pw,[98,2])
