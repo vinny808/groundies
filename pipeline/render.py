@@ -12,7 +12,7 @@ def prep():
     frs,ball,keep,Cm,pan=BT.run(CLIP,f'{D}/shot.npz'); evs,Sb=BT.events(ball,Cm,masks,W/1280.0); hits=[e for e in evs if e['kind']=='hit']
     # Swings found from the player's own motion (hints.json) count as moments to show even when the ball was not seen at the
     # paddle: with loose balls about, the ball tracker often misses it. They carry no ball speeds and are marked swing_only.
-    try: _sw=[int(x) for x in json.load(open(f'{D}/hints.json'))] if os.path.exists(f'{D}/scouted') else []
+    try: _sw=[int(x) for x in json.load(open(f'{D}/hints.json'))] if (os.path.exists(f'{D}/scouted') or os.path.exists(f'{D}/unconfirmed') or not hits) else []
     except Exception: _sw=[]
     for _f in _sw:
         if 0<=_f<len(ball) and not any(abs(e['frame']-_f)<=15 for e in hits): hits.append(dict(frame=_f,kind='hit',player=0,paddle_gap_px=0.0,v_before=[0.0,0.0],v_after=[0.0,0.0],change=0.0,swing_only=True))
@@ -122,7 +122,10 @@ def prep():
         m_=[q for q,(p_,_) in FACE.items() if p_==h_['player'] and abs(q-h_['frame'])<=3]
         ft.append(FACE[min(m_,key=lambda q:abs(q-h_['frame']))][1]['face_text'] if m_ else face_at(h_['player'],h_['frame'],np.array(h_['v_after'])-np.array(h_['v_before']))['face_text'] if fits[h_['player']] is not None else 'paddle not found')
     np.savez(TMP+'/game_scene.npz',fps=np.array(FPS or 0.0),hlab=np.array(hl+['']),ftxt=np.array(ft+['']),bnc=np.array([b_['frame'] for b_ in evs if b_['kind']=='bounce'],int),crop=crop,gc=gc,ballS=Sb,Cm=np.array(Cm),hits=hf,faces=faces,WH=np.array([W,H]),focal=f,centre=centre,P=P,dist=dist,upb=(up_body@Mw.T).astype(np.float32),
-             **{f'{k}{p}':pad[p][k] for p in range(P) if pad[p] for k in pad[p]},has=np.array([pad[p] is not None for p in range(P)]))
+             **{f'{k}{p}':pad[p][k] for p in range(P) if pad[p] for k in pad[p]},has=np.array([pad[p] is not None for p in range(P)]),
+             **{f'Kw{p}':tw(K[p]).astype(np.float32) for p in range(P)},
+             **{f'Kc{p}':K[p].astype(np.float32) for p in range(P)},
+             **{f'K2{p}':Z['pred_keypoints_2d'][p].astype(np.float32) for p in range(P)})
     np.save(TMP+'/gs_V.npy',V.astype(np.float32)); np.save(TMP+'/gs_Vw.npy',Vw.astype(np.float32)); np.save(TMP+'/gs_masks.npy',masks)
     cap=cv2.VideoCapture(CLIP); os.makedirs(TMP+'/gfr',exist_ok=True)
     for i in range(T):

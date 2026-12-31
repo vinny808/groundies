@@ -1,0 +1,101 @@
+"""Regression for the owner's 1.41 s hit that came back with no hits and a blank page.
+
+The live page floored the length to 1 s. On that trim the ball chooser kept a slow yellow blob
+instead of the ball, found no path change, and the job stopped with no_video. The full clip's
+real contact was also labelled a bounce and dropped because the ball kept going the same way
+sideways. These checks use the clip when it is on this machine, and synthetic tracks otherwise.
+"""
+import os, shutil, subprocess, tempfile, unittest
+import numpy as np
+import ball_track as BT
+import hits_first as HF
+
+NOHIT = os.environ.get("GROUNDIES_NOHIT") or "/home/ubuntu/.cursor/projects/agent-repos-groundies/uploads/nohit_f7b8.mov"
+
+
+def _track(frames, start, step):
+    p = [np.array(start, float) + np.array(step, float) * i for i in range(frames)]
+    return dict(p=p, f=list(range(frames)), a=[20.0] * frames, v=None)
+
+
+class ChoosePrefersTravel(unittest.TestCase):
+    def test_a_slow_long_blob_does_not_beat_the_moving_ball(self):
+        # Same shape as the 1 s trim: a 30-frame drift of ~52 px, and a 25-frame ball that travels ~470 px.
+        blob = _track(30, (613, 509), (-1.8, -0.1))
+        ball = _track(25, (1129, 611), (18.9, 0.3))
+        C = [np.eye(3)] * 30
+        keep = BT.choose([blob, ball], np.zeros((0, 30, 4), np.float32), C, 1.5, 30, None)
+        self.assertEqual(len(keep), 1)
+        self.assertGreater(np.linalg.norm(np.array(keep[0]["p"][-1]) - np.array(keep[0]["p"][0])), 200)
+
+
+class BounceAboveFloor(unittest.TestCase):
+    def test_a_sideways_continuing_upward_strike_is_kept(self):
+        s = 1.5
+        ball = np.full((42, 2), np.nan, np.float32)
+        ball[12] = [1399, 634]
+        events = [dict(frame=12, kind="bounce", v_before=[20.8, 2.7], v_after=[13.0, -13.8], change=18.3)]
+        hits = HF.likely_hits(events, s, ball, (1920, 1080))
+        self.assertTrue(any(h["frame"] == 12 for h in hits), hits)
+
+    def test_a_low_floor_bounce_is_still_dropped(self):
+        s = 1.5
+        ball = np.full((42, 2), np.nan, np.float32)
+        ball[12] = [900, 980]
+        events = [dict(frame=12, kind="bounce", v_before=[20.8, 2.7], v_after=[13.0, -13.8], change=18.3)]
+        self.assertEqual(HF.likely_hits(events, s, ball, (1920, 1080)), [])
+
+
+class FallbackWindow(unittest.TestCase):
+    def test_a_short_clip_is_analysed_whole(self):
+        w = HF.fallback_window(42, [], None)
+        self.assertEqual((w["f0"], w["f1"], w["unconfirmed"]), (0, 41, True))
+
+    def test_find_swings_keeps_the_fastest_frame_when_the_clip_is_all_swing(self):
+        T = 30
+        s = np.full(T, 2.0) + 2.0 * np.exp(-0.5 * ((np.arange(T) - 12) / 3.0) ** 2)
+        got = HF.find_swings(s)
+        self.assertTrue(got)
+        self.assertLessEqual(abs(got[0] - 12), 2)
+
+
+@unittest.skipUnless(os.path.exists(NOHIT) and shutil.which("ffmpeg"), "needs the owner's nohit clip and ffmpeg")
+class OwnerClip(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.d = tempfile.mkdtemp()
+        cls.full = f"{cls.d}/full.mp4"
+        cls.one = f"{cls.d}/one.mp4"
+        vf = "fps=30,scale='if(gt(iw,2400),2400,iw)':-2"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", NOHIT, "-an", "-vf", vf,
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-pix_fmt", "yuv420p", cls.full], check=True)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", NOHIT, "-t", "1.0", "-an", "-vf", vf,
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-pix_fmt", "yuv420p", cls.one], check=True)
+
+    def _plan(self, video, name):
+        job = f"{self.d}/{name}"
+        os.makedirs(job, exist_ok=True)
+        return HF.plan(video, job, 1)
+
+    def test_the_full_clip_finds_a_window_covering_the_hit(self):
+        p = self._plan(self.full, "full")
+        self.assertTrue(p["windows"], p)
+        hits = [f for w in p["windows"] for f in w["hits"]]
+        # Contact is around frame 12. A candidate within 12 frames is merged into the same clip, and shots.py
+        # looks 12 frames either side of the hint, so the window must cover the contact.
+        self.assertTrue(any(w["f0"] <= 12 <= w["f1"] for w in p["windows"]), p["windows"])
+        self.assertTrue(any(abs(f - 12) <= 12 for f in hits) or p.get("fallback"), hits)
+
+    def test_the_one_second_trim_still_tracks_the_moving_ball_or_falls_back(self):
+        p = self._plan(self.one, "one")
+        self.assertTrue(p["windows"], "a short clip with a hit must not plan zero windows")
+        self.assertGreaterEqual(p["ball_frames"], 10)
+        # The moving ball starts near x=1130, not the slow blob near x=600.
+        z = np.load(f"{self.d}/one/ball.npz")
+        ball = z["ball"]
+        seen = ball[np.isfinite(ball[:, 0])]
+        self.assertGreater(float(np.median(seen[:, 0])), 900, seen[:5])
+
+
+if __name__ == "__main__":
+    unittest.main()

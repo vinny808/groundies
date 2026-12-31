@@ -1,6 +1,6 @@
 # Groundies GPU pipeline
 
-**Version 0.7.1** · Last updated 2026-12-28 (set in `version.py`, shown on the breakdown video and in `shots.json`)
+**Version 0.15.1** · Last updated 2026-12-31 (set in `version.py`, shown on the breakdown video and in `shots.json`)
 
 This folder is the rented-GPU route: it takes a short video of a pickleball point and produces 3D bodies,
 3D paddles, the ball's path, each hit and bounce, and a shot table with ball speed. It is separate from the
@@ -237,9 +237,10 @@ Not yet reliable:
 
 ## 3D study (`study.py`, from 0.8.0; reviewed and tightened in 0.8.1)
 
-A second video of each hit, modelled on the look the owner is aiming for: the hit replayed in 3D from ten named camera
-views (orbit, front, front right, right side, rear right, rear, left side, ground level, overhead, hand close-up), at
-half speed with a hold on contact. About 25 seconds of computing per hit on two CPUs (`STUDY_PROCS`, default 2).
+A second video of each hit, modelled on the look the owner is aiming for: the hit replayed in 3D from named camera
+views (orbit, front, front right, close-up, over the right shoulder, right side, ground level, rear right, rear,
+rear left, left side, overhead, ball flight, grip close-up), at half speed with a hold on contact. About 25 seconds
+of computing per hit on two CPUs before 0.15.0; the extra views and overlays add CPU time only, not GPU.
 
     GROUNDIES_TMP=/tmp/scene python3 render.py D D/clip.mp4 D/breakdown.mp4      # leaves the 3D scene in /tmp/scene
     python3 study.py out.mp4 /tmp/scene ["Name"] [/tmp/scene2 ["Name 2"]]        # two scenes: side by side, lined up at contact, same scale
@@ -374,6 +375,36 @@ Hand buttons; play, pause and a slider through the swing; previous and next swin
   viewer, so z is negated on loading; left and right stay as in the video.
 - Same honesty rules as the study video: the ribbon says whether it is the paddle tip or the hand, and the paddle
   is not drawn in frames where the fit failed.
+
+## Swing-long angles, teaching steps, and the kinetic chain (from 0.15.0)
+
+Each hit now stores `angles` in `shots.json`: per-frame curves from setup through finish for both knees, both hips,
+side bend, elbow, wrist extension and deviation, forearm rotation, shoulder turn, hip turn, and chest-hip separation.
+Setup, backswing top, contact and finish are marked. A reading that cannot be trusted is left blank, with a
+confidence of `ok`, `low`, `rough` or `withheld`. The page draws the curves and a readout that follows the frame wheel.
+None of these has been checked against a measured angle. Depth toward the camera stays the weak axis.
+
+The 3D study draws an arc and a degree number at the joint when the reading is kept, a teaching skeleton on the
+body part the view is about, tip and peak speed as `35.6 mph - 15.9 m/s`, contact height, trail callouts read from
+the path (low to high, backswing length), and a picture-in-picture of the real clip. Face tilt is drawn only when
+the existing face reading is trusted.
+
+`breakdown.py` writes numbered teaching steps (real video left, 3D right): paddle back before the bounce, unit turn,
+two-handed grip when both hands are on the paddle, footwork tags, kinetic chain, contact. `chain.py` measures the
+order and timing of peak turn of feet, legs, hips, trunk, shoulder, elbow, wrist and hand, and flags an order that
+is out of sequence. `footwork.py` finds READY, BOUNCE, paddle-back time against the bounce, and BIG / SMALL steps.
+
+The page can compare two hits, lined up at contact, with the angle differences listed. Compare uses the saved
+scenes, so it costs no extra GPU.
+
+## Short clips, missed hits, and a blank page (0.15.1)
+
+A 1.41 s clip of a real hit came back from the live app with no hits and a blank page. Three things stacked:
+the page floored the length to 1 s; on that trim the ball chooser kept a slow yellow blob that lasted more
+frames than the real ball; and even on the full clip the contact looked like a bounce that kept going the
+same way sideways, so it was dropped. The page now keeps the clip's real length, a track must actually move
+to count as the ball, and an upward strike well above the floor is kept. If no hit is confirmed, the clip
+is still analysed and the swing is shown as an unconfirmed hit rather than a blank page.
 
 ## Joint angles at contact (from 0.13.0; reviewed and cut back in 0.14.1)
 

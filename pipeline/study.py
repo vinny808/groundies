@@ -41,16 +41,26 @@ SKY_TOP, SKY_LOW = (30, 34, 40), (84, 94, 102)
 # what the ribbon really follows.
 VIEWS = [
     ("Orbit", "orbit", 1.0, "The whole swing, all the way round"),
-    ("Front", (1, 0, 0.12), 1.0, "Watch the space under the hitting shoulder"),
-    ("Front right", (0.75, 0.75, 0.15), 1.0, "Watch the bend at the hips and knees"),
+    ("Front", (1, 0, 0.12), 1.0, "Watch the shoulders turn toward the net"),
+    ("Front right", (0.75, 0.75, 0.15), 1.0, "Watch the bend at the right hip"),
+    ("Close-up", (0.85, 0.35, 0.18), 0.55, "Does the wrist angle hold from setup to contact?"),
+    ("Over the right shoulder", (-0.35, 0.55, 0.35), 0.7, "Follow the hitting elbow"),
     ("Right side", (0, 1, 0.1), 1.0, "Follow the {path} path through contact"),
+    ("Ground level", (0.8, 0.6, "low"), 1.0, "Watch the right knee at contact"),
     ("Rear right", (-0.75, 0.75, 0.15), 1.0, "Watch the shoulders turn through the swing"),
     ("Rear", (-1, 0, 0.15), 1.0, "Watch the weight move into the ball"),
+    ("Rear left", (-0.75, -0.75, 0.15), 1.0, "Watch the other side of the turn"),
     ("Left side", (0, -1, 0.1), 1.0, "Is the {path} path low to high?"),
-    ("Ground level", (0.8, 0.6, "low"), 1.0, "How low does the player get?"),
     ("Overhead", (0.001, 0, 1), 1.0, "The shape of the swing from above"),
-    ("Hand close-up", "hand", 0.42, "Watch the wrist from setup to contact"),
+    ("Ball flight", "ball", 1.0, "Where the ball goes after contact"),
+    ("Grip close-up", "hand", 0.42, "Watch the wrist from setup to contact"),
 ]
+# Which body part the teaching skeleton lights up, per view. Empty = no skeleton.
+HIGHLIGHT = {
+    "Front": "shoulders", "Front right": "hip", "Close-up": "wrist",
+    "Over the right shoulder": "elbow", "Right side": "arm", "Ground level": "knee",
+    "Rear right": "shoulders", "Rear": "hips", "Grip close-up": "wrist",
+}
 CHECK_VIEW = ("From the real camera", "camera", 1.0, "Check: this must match the video in the corner")
 
 
@@ -157,7 +167,15 @@ class Scene:
             raise SystemExit(f"{d}: no paddle hand found for the player who hit")
         self.Vall = np.load(f"{d}/gs_V.npy", mmap_mode="r")            # every player, camera space
         self.V = self.Vall[p]
-        self.Vw = np.load(f"{d}/gs_Vw.npy", mmap_mode="r")[p]          # world: x right, y up, z away; floor is y = 0
+        Vw_all = np.load(f"{d}/gs_Vw.npy", mmap_mode="r")
+        # Light temporal smooth of the body: SAM 3D Body jitter is the main source of a flickering mesh.
+        raw_vw = np.array(Vw_all[p], float)
+        sm = raw_vw.copy()
+        if len(raw_vw) >= 3:
+            ker = np.array([1.0, 2.0, 1.0]) / 4
+            for c in range(3):
+                sm[:, :, c] = np.stack([np.convolve(np.pad(raw_vw[:, j, c], 1, mode="edge"), ker, mode="valid") for j in range(raw_vw.shape[1])], 1)
+        self.Vw = sm.astype(np.float32)                               # world: x right, y up, z away; floor is y = 0
         self.masks = np.load(f"{d}/gs_masks.npy", mmap_mode="r") if os.path.exists(f"{d}/gs_masks.npy") else None   # paddle outlines, half size
         self.T = len(self.Vw); self.faces = z["faces"].astype(np.int64)
         if not 0 <= self.fh < self.T:
@@ -174,6 +192,10 @@ class Scene:
         pos = (lambda X: X.astype(float) @ self.Rw.T - [0, self.yoff, 0]) if self.relevelled else (lambda X: X.astype(float))
         dirn = (lambda X: X.astype(float) @ self.Rw.T) if self.relevelled else (lambda X: X.astype(float))
         self.G, self.A, self.N = pos(z[f"Gw{p}"]), dirn(z[f"Aw{p}"]), dirn(z[f"Nw{p}"])
+        # Drawing copies: a light smooth so the paddle does not flicker. Measurement still uses G, A, N as fitted.
+        self.Gdraw = smooth(self.G, 3) if len(self.G) >= 3 else self.G
+        self.Adraw = unit(smooth(self.A, 3)) if len(self.A) >= 3 else self.A
+        self.Ndraw = unit(smooth(self.N, 3)) if len(self.N) >= 3 else self.N
         self.measured = z[f"measured{p}"].astype(bool)
         if f"fits{p}" in z.files:                              # stricter: the outline was seen AND the fitted paddle covers it
             self.measured = self.measured & z[f"fits{p}"].astype(bool)
@@ -222,6 +244,36 @@ class Scene:
         self.boxes = self._boxes()
         self.floor = floor_colour(self)
         self._cut = {}; self._bg = {}
+        self.Kw = pos(z[f"Kw{p}"]) if f"Kw{p}" in z.files else None     # 70 joints, world
+        self.Kc = np.asarray(z[f"Kc{p}"], float) if f"Kc{p}" in z.files else None
+        self.K2 = np.asarray(z[f"K2{p}"], float) if f"K2{p}" in z.files else None
+        self.ball = None
+        if "ballS" in z.files and "Cm" in z.files:
+            self.ball = np.asarray(z["ballS"], float)
+        self.bounces = [int(v) for v in z["bnc"]] if "bnc" in z.files else []
+        self.two_handed = False
+        if self.Kw is not None:
+            dhands = np.linalg.norm(self.Kw[:, 41] - self.Kw[:, 62], axis=1)
+            self.two_handed = bool(np.median(dhands[self.a0:self.a1 + 1]) < 0.28)
+        self.angles = self.chain = self.foot = self.calls = None
+        try:
+            import joints, chain, footwork, callouts
+            if self.Kc is not None:
+                up = np.array([0.0, -1.0, 0.0])
+                hand = "right" if self.hand_side > 0 else "left"
+                self.angles = joints.series(self.Kc, up, hand, self.K2, contact=self.fh, path=self.Kc[:, 41 if hand == "right" else 62], a0=self.a0, a1=self.a1)
+                fps = self.fps if self.fps > 0 else 30.0
+                self.chain = chain.measure(self.Kc, fps=fps, hand=hand, contact=self.fh, a0=self.a0, a1=self.a1)
+                self.foot = footwork.measure(self.Kc, fps=fps, hand=hand, contact=self.fh, bounces=self.bounces, a0=self.a0, a1=self.a1)
+            self.calls = callouts.from_trail(self.path, self.fh, self.a0)
+        except Exception:
+            pass
+        # Peak tip speed over the swing, for the Peak label. Same honesty rule as tip speed at contact.
+        sw = slice(self.a0, self.a1 + 1)
+        self.peak_mps = None
+        if self.tip_seen and self.fps > 0:
+            self.peak_mps = float(np.nanmax(self.speed[sw])) * self.fps
+            self.peak_frame = self.a0 + int(np.nanargmax(self.speed[sw]))
 
     def body(self, i):
         """The player's body at frame i, in the (levelled) world."""
@@ -549,6 +601,10 @@ def camera_for(S, view, k, turn=None, D=None):
     if where == "hand":                                     # from in front, on the side the paddle hand is on
         at = S.hand[np.clip(k, 0, S.T - 1)]; eye = at + unit(S.fw * 0.75 + S.rt * 0.6 * S.hand_side + np.array([0, 0.25, 0])) * D
         return Cam(eye, at, fov=24)
+    if where == "ball":                                     # look along the outgoing path; hold on the contact point
+        at = S.path[min(S.T - 1, max(S.fh, k))]
+        eye = at + unit(-S.fw * 0.4 + S.rt * 0.7 + np.array([0, 0.35, 0])) * (D * 0.85)
+        return Cam(eye, at, fov=28)
     at = S.centre + [0, S.look, 0]
     if where == "orbit":
         th = 2 * np.pi * (turn if turn is not None else 0.0); dirn = S.fw * np.cos(th) + S.rt * np.sin(th) + np.array([0, 0.14, 0])
@@ -565,7 +621,7 @@ def camera_for(S, view, k, turn=None, D=None):
 
 def panel(S, view, k, hold, turn=None, D=None):
     """One player's picture for one view at swing frame k."""
-    cam = camera_for(S, view, k, turn, D); still = view[1] not in ("orbit", "hand"); key = view[0]
+    cam = camera_for(S, view, k, turn, D); still = view[1] not in ("orbit", "hand", "ball"); key = view[0]
     if still and key in S._bg:                              # the camera does not move in this view: draw the floor once
         img = S._bg[key].copy()
     else:
@@ -577,16 +633,38 @@ def panel(S, view, k, hold, turn=None, D=None):
     shown = bool(S.measured[k])                              # the paddle only where it fitted its outline in this very frame
     vmax = float(np.percentile(S.speed[S.a0:S.a1 + 1], 98))
     parts = ribbon_parts(cam, S, k, vmax, cam(V)); ribbon(img, parts, True)
-    draw_mesh(img, cam, V, S.faces, S.cols, light, paddle_tris(S.G[k], unit(S.A[k]), unit(S.N[k])) if shown else None)
+    Gd, Ad, Nd = getattr(S, "Gdraw", S.G), getattr(S, "Adraw", S.A), getattr(S, "Ndraw", S.N)
+    draw_mesh(img, cam, V, S.faces, S.cols, light, paddle_tris(Gd[k], unit(Ad[k]), unit(Nd[k])) if shown else None)
     ribbon(img, parts, False)
     if hold:
         callout(img, cam, S)
-    cut = S.cutout(k)                                        # the real player, bottom left
-    if cut is not None:
-        c, a = cut; ih, iw = a.shape; y0, x0 = PH - ih - 34, 12
-        sh = cv2.GaussianBlur(a, (0, 0), 5)[..., None] * 0.5; reg = img[y0:y0 + ih, x0:x0 + iw]; reg[:] = (reg * (1 - sh)).astype(np.uint8)   # a soft dark edge so it lifts off the floor
-        reg = img[y0:y0 + ih, x0:x0 + iw]; reg[:] = (reg * (1 - a[..., None]) + c * a[..., None]).astype(np.uint8)
-        text(img, "from the video", x0, PH - 16, 0.5, (215, 215, 215))
+    try:
+        import study_fx
+        Kw = None if S.Kw is None else S.Kw[k]
+        study_fx.draw_forearms(img, cam, Kw, getattr(S, "two_handed", False), S.hand_side)
+        study_fx.draw_skeleton(img, cam, Kw, HIGHLIGHT.get(view[0]), S.hand_side)
+        study_fx.draw_chain_glow(img, cam, Kw, getattr(S, "chain", None), k, S.hand_side)
+        study_fx.draw_angles(img, cam, Kw, getattr(S, "angles", None), k, S.hand_side)
+        study_fx.draw_speed_labels(img, cam, S, k, hold)
+        study_fx.draw_face_and_height(img, cam, S, hold)
+        if hold:
+            study_fx.draw_callouts(img, S)
+        if getattr(S, "chain", None):
+            study_fx.draw_legend(img, S.chain, PW - 118, 88)
+        if not study_fx.draw_pip_frame(img, S, k):
+            cut = S.cutout(k)
+            if cut is not None:
+                c, a = cut; ih, iw = a.shape; y0, x0 = PH - ih - 34, 12
+                sh = cv2.GaussianBlur(a, (0, 0), 5)[..., None] * 0.5; reg = img[y0:y0 + ih, x0:x0 + iw]; reg[:] = (reg * (1 - sh)).astype(np.uint8)
+                reg = img[y0:y0 + ih, x0:x0 + iw]; reg[:] = (reg * (1 - a[..., None]) + c * a[..., None]).astype(np.uint8)
+                text(img, "from the video", x0, PH - 16, 0.5, (215, 215, 215))
+    except Exception:
+        cut = S.cutout(k)
+        if cut is not None:
+            c, a = cut; ih, iw = a.shape; y0, x0 = PH - ih - 34, 12
+            sh = cv2.GaussianBlur(a, (0, 0), 5)[..., None] * 0.5; reg = img[y0:y0 + ih, x0:x0 + iw]; reg[:] = (reg * (1 - sh)).astype(np.uint8)
+            reg = img[y0:y0 + ih, x0:x0 + iw]; reg[:] = (reg * (1 - a[..., None]) + c * a[..., None]).astype(np.uint8)
+            text(img, "from the video", x0, PH - 16, 0.5, (215, 215, 215))
     # bottom right: what the line is, honestly, and what its colours mean
     lines = [S.kind + " path"]                              # large enough to read on a phone, one thing a line
     if S.fps <= 0:
@@ -628,8 +706,13 @@ def export(S, out):
                 path=[[round(float(v), 4) for v in (p - c)] for p in S.path[S.a0:S.a1 + 1]],
                 speed=[round(float(v) / max(top, 1e-9), 3) if np.isfinite(v) else 0.0 for v in sp],
                 tip_mph=round(float(S.tip_mps) * MPH, 1) if getattr(S, "tip_mps", None) else None,
+                peak_mph=round(float(S.peak_mps) * MPH, 1) if getattr(S, "peak_mps", None) else None,
                 paddle=pads, floor=[int(floor[2]), int(floor[1]), int(floor[0])],
                 seen_share=round(float(getattr(S, "seen_share", 0)), 2),
+                two_handed=bool(getattr(S, "two_handed", False)),
+                angles=getattr(S, "angles", None), chain=getattr(S, "chain", None),
+                footwork=getattr(S, "foot", None), callouts=getattr(S, "calls", None),
+                joints=None if S.Kw is None else [[[round(float(v), 4) for v in (p - c)] for p in S.Kw[i]] for i in fr],
                 note="Colours come from the video. The side the camera never saw is filled in by guess.")
     hb = json.dumps(head).encode(); hb += b" " * (-len(hb) % 4)
     q = np.clip(np.round(V / U), -32767, 32767).astype("<i2").tobytes()

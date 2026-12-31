@@ -16,6 +16,27 @@ BEFORE = 22        # frames kept before a hit: the wind-up
 AFTER_MAX = 60     # frames kept after it: follow-through and the start of the ball's flight
 
 
+SHORT_CLIP = 12 * 30     # frames: a clip this short is analysed whole when no hit is confirmed
+
+
+def fallback_window(T, events, ball=None):
+    """One window covering the biggest remaining swing when no hit was confirmed."""
+    T = int(T)
+    if T <= SHORT_CLIP:
+        f = max(0, T // 2)
+        if events:
+            f = int(max(events, key=lambda e: e.get("change", 0))["frame"])
+        return dict(f0=0, f1=max(0, T - 1), hits=[int(np.clip(f, 0, max(0, T - 1)))], unconfirmed=True)
+    if events:
+        f = int(max(events, key=lambda e: e.get("change", 0))["frame"])
+    elif ball is not None and np.isfinite(ball[:, 0]).any():
+        f = int(np.nanargmax(np.r_[0, np.hypot(np.diff(np.nan_to_num(ball[:, 0])), np.diff(np.nan_to_num(ball[:, 1])))]))
+    else:
+        f = T // 2
+    f0 = max(0, f - BEFORE); f1 = min(T - 1, f + AFTER_MAX)
+    return dict(f0=f0, f1=f1, hits=[f], unconfirmed=True)
+
+
 def likely_hits(events, s, ball=None, size=None):
     """Moments worth a look on the GPU. Three kinds of evidence, any one is enough:
       1. a sharp change in the ball's path that is not a plain floor bounce;
@@ -31,6 +52,11 @@ def likely_hits(events, s, ball=None, size=None):
         if e["kind"] == "bounce":
             keeps_going = a[0] * b[0] > 0 and 0.4 < abs(b[0]) / (abs(a[0]) + 1e-6) < 1.3
             if keeps_going or abs(a[0]) < 2 * s:      # carries on the same way sideways: a floor bounce
+                # A paddle hit can look like a bounce and keep going the same way sideways. Keep it
+                # when the ball is well above the floor in the picture: a floor bounce sits low.
+                y = None if ball is None or size is None else ball[e["frame"], 1]
+                if y is not None and np.isfinite(y) and y < 0.80 * size[1] and e.get("change", 0) >= 8 * s:
+                    out.append(dict(frame=e["frame"], why="upward strike above the floor"))
                 continue
             out.append(dict(frame=e["frame"], why="bounce that reverses"))
             continue
@@ -78,6 +104,7 @@ def plan(video, job, players=1, progress=lambda msg: None, scout=False, everyone
     hits = likely_hits(events, s, ball, (W, H))
     frames_all = sorted(e["frame"] for e in events)
     wins = []
+    fallback = False
     for e in hits:
         f = e["frame"]
         if not any(np.isfinite(ball[g, 0]) for g in range(max(0, f - 6), min(T, f + 7))):
@@ -107,18 +134,28 @@ def plan(video, job, players=1, progress=lambda msg: None, scout=False, everyone
                  gpu_frames=int(sum((w["f1"] - w["f0"] + 1) // SCOUT_STEP for w in wins)))
         json.dump(p, open(f"{job}/plan.json", "w"), indent=1)
         return p
+    if not wins:
+        # No likely hit: still analyse the clip rather than stopping with a blank page. A short clip is
+        # the whole stretch; a longer one is a window around the strongest remaining ball-path change.
+        wins = [fallback_window(T, events, ball)]
+        fallback = True
+        progress('No hit confirmed from the ball: analysing the swing anyway')
     progress(f'Cutting a clip around each of {len(wins)} likely hits')
     for k, w in enumerate(wins):
         f = w["hits"][0]
         near = [g for g in range(max(0, f - 6), min(T, f + 7)) if np.isfinite(ball[g, 0])]       # the ball may be lost right at the hit
         g = min(near, key=lambda q: abs(q - f)) if near else None
-        w["focus"] = [int(f - w["f0"]), float(ball[g, 0]), float(ball[g, 1])] if g is not None else None
+        w["focus"] = None if fallback else ([int(f - w["f0"]), float(ball[g, 0]), float(ball[g, 1])] if g is not None else None)
+        if fallback:
+            w["unconfirmed"] = True
         d = f"{job}/w{k:02d}"; os.makedirs(d, exist_ok=True); w["dir"] = f"w{k:02d}"
         json.dump([int(x - w["f0"]) for x in w["hits"]], open(f"{d}/hints.json", "w"))
+        if fallback:
+            open(f"{d}/unconfirmed", "w").write("1")
     _cut_many(video, [(w["f0"], w["f1"], f"{job}/{w['dir']}/clip.mp4", 1) for w in wins])
     np.savez(f"{job}/ball.npz", ball=ball, C=np.array(C))
     p = dict(video_frames=T, size=[W, H], players=players, ball_frames=int(np.isfinite(ball[:, 0]).sum()),
-             bounces=[e["frame"] for e in events if e["kind"] == "bounce"], windows=wins,
+             bounces=[e["frame"] for e in events if e["kind"] == "bounce"], windows=wins, fallback=fallback,
              gpu_frames=int(sum(w["f1"] - w["f0"] + 1 for w in wins)))
     json.dump(p, open(f"{job}/plan.json", "w"), indent=1)
     return p
@@ -188,17 +225,24 @@ def find_swings(speed, fps_real=30.0):
     near = np.convolve(ok.astype(float), np.ones(5), mode="same") > 0            # a measured frame within two frames
     usual = float(np.median(s))                                                   # most of a clip is not swinging
     tops = [i for i in range(1, len(s) - 1) if near[i] and s[i] > 1.3 * usual and s[i] == s[max(0, i - SWING_APART):i + SWING_APART + 1].max()]
-    if not tops:
-        return []
-    best = np.sort([s[i] for i in tops])[::-1][:3]                               # the clip's own fast swings
-    bar = 0.4 * float(np.median(best))
-    if fps_real:
-        bar = max(bar, SWING_MIN)
-    peaks = [i for i in tops if s[i] >= bar]
+    if tops:
+        best = np.sort([s[i] for i in tops])[::-1][:3]                           # the clip's own fast swings
+        bar = 0.4 * float(np.median(best))
+        if fps_real:
+            bar = max(bar, SWING_MIN)
+        peaks = [i for i in tops if s[i] >= bar]
+    else:
+        peaks = []
     out = []
     for i in peaks:                                    # a flat top can give two equal neighbours: keep one
         if not out or i - out[-1] >= SWING_APART:
             out.append(int(i))
+    if not out and len(s) <= SHORT_CLIP:
+        # A short clip can be almost all swing, so there is no quiet "usual" level for a peak to stand out from.
+        # Keep the fastest frame when it is still a real swing.
+        i = int(np.nanargmax(s))
+        if 0 < i < len(s) - 1 and (not fps_real or s[i] >= SWING_MIN):
+            out.append(i)
     return out
 
 
@@ -346,6 +390,19 @@ def swing_plan(job, video, fps_real=30.0, progress=lambda msg: None):
         if name:
             per[name] = len(sw)
     wins.sort(key=lambda w: w["f0"]); swings = sorted(swings)
+    if not wins and followed:
+        # No swing stood out. Still analyse the clip so the page is not blank: the whole stretch if it is short,
+        # otherwise a window around the fastest wrist reading.
+        sp, wr = wrist_speeds(job, p, None)
+        both = np.where(np.isfinite(sp).all(1), np.nanmax(np.nan_to_num(sp, nan=-1.0), axis=1), np.nan)
+        f = int(np.nanargmax(both)) if np.isfinite(both).any() else T // 2
+        w = fallback_window(T, [dict(frame=f, change=1.0)], None)
+        known = np.where(np.isfinite(wr[:, 0, 0]) | np.isfinite(wr[:, 1, 0]))[0]
+        if len(known):
+            g = known[np.argmin(np.abs(known - f))]
+            hw = 0 if np.isfinite(wr[g, 0, 0]) else 1
+            w["focus"] = [int(f - w["f0"]), float(wr[g, hw, 0]), float(wr[g, hw, 1])]
+        wins = [w]; swings = [f]
     progress(f"Cutting a clip around each of {len(swings)} swings")
     for x in os.listdir(job):                          # nothing left over from an earlier, different cut may pass for a result
         if re.fullmatch(r"w\d+", x):
@@ -353,6 +410,8 @@ def swing_plan(job, video, fps_real=30.0, progress=lambda msg: None):
     for k, w in enumerate(wins):
         d = f"{job}/w{k:02d}"; os.makedirs(d, exist_ok=True); w["dir"] = f"w{k:02d}"
         json.dump([int(x - w["f0"]) for x in w["hits"]], open(f"{d}/hints.json", "w")); open(f"{d}/scouted", "w").write("1")
+        if w.get("unconfirmed"):
+            open(f"{d}/unconfirmed", "w").write("1")
     _cut_many(video, [(w["f0"], w["f1"], f"{job}/{w['dir']}/clip.mp4", 1) for w in wins])       # every GPU of the job waits for this: one reading of the video, not one per clip
     p.pop("scout", None)
     p.update(scouted=True, swings=[int(x) for x in swings], paddle_hand="right" if hand == 0 else "left", windows=wins, players_followed=per,
@@ -454,9 +513,11 @@ SWING_HIT = 15      # frames: a hit this close to a swing's fastest moment is th
 
 def add_swing_events(d):
     """A clip's shots.json gains an entry for each swing (hints.json) that has no hit beside it, so the swing is
-    drawn and listed like a hit but says plainly that the ball was not seen at the paddle. Only for clips cut round
-    swings (marked by a 'scouted' file). Returns how many were added."""
-    if not (os.path.exists(f"{d}/scouted") and os.path.exists(f"{d}/shots.json") and os.path.exists(f"{d}/hints.json")):
+    drawn and listed like a hit but says plainly that the ball was not seen at the paddle. For clips cut round
+    swings (marked by a 'scouted' file) and for a fallback clip analysed because no hit was confirmed.
+    Returns how many were added."""
+    marked = os.path.exists(f"{d}/scouted") or os.path.exists(f"{d}/unconfirmed")
+    if not (marked and os.path.exists(f"{d}/shots.json") and os.path.exists(f"{d}/hints.json")):
         return 0
     sj = json.load(open(f"{d}/shots.json")); ev = sj.setdefault("events", []); hits = [e for e in ev if e.get("event") == "hit"]; n = 0
     who = hits[0].get("player") if hits else "Blue"
@@ -464,7 +525,8 @@ def add_swing_events(d):
         if any(abs(e["frame"] - f) <= SWING_HIT for e in hits):
             continue
         e = dict(frame=int(f), t=round(f / 30, 2), event="hit", player=who, shot="swing", ball_seen=False,
-                 note="swing found from the player's motion; the ball was not seen at the paddle, so no ball speed or shot type")
+                 unconfirmed=True,
+                 note="unconfirmed hit: the ball was not seen at the paddle, so no ball speed or shot type")
         ev.append(e); hits.append(e); n += 1
     ev.sort(key=lambda e: e["frame"])
     json.dump(sj, open(f"{d}/shots.json", "w"), indent=1)

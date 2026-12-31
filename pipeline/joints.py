@@ -170,3 +170,258 @@ def at_contact(K, frame, up, hand="right", k2=None, hand_share=None):
     if ks:
         out["knee_deepest_deg"] = round(float(max(ks)), 1)          # the deeper knee at its most bent in the half second before contact
     return out
+
+
+# --- through the whole swing ----------------------------------------------------------------
+# The same angles as at_contact, now on every frame from setup to finish. A reading that cannot be
+# trusted on a frame is left blank on that frame, the same rule as at contact. Curves are smoothed
+# for the eye; the number shown at a marked frame is the smoothed value, still labelled "about".
+
+SERIES_KEYS = (
+    "knee_left_deg", "knee_right_deg", "hip_left_deg", "hip_right_deg", "side_bend_deg",
+    "elbow_bend_deg", "wrist_extension_deg", "wrist_deviation_deg", "forearm_rotation_deg",
+    "shoulder_turn_deg", "hip_turn_deg", "separation_deg",
+)
+# How much to trust each angle from one camera. Knees and elbows use big joints. Wrist and forearm
+# hang on a small hand. Turn around the vertical is weaker when that turn is mostly toward the camera.
+CONF_NOTE = {
+    "knee_left_deg": "ok", "knee_right_deg": "ok",
+    "hip_left_deg": "ok", "hip_right_deg": "ok",
+    "elbow_bend_deg": "ok",
+    "side_bend_deg": "low",          # needs a trustworthy "up"; withheld when the floor is tilted
+    "wrist_extension_deg": "rough",
+    "wrist_deviation_deg": "rough",
+    "forearm_rotation_deg": "rough",
+    "shoulder_turn_deg": "low",
+    "hip_turn_deg": "low",
+    "separation_deg": "low",         # chest turn minus hip turn: the unit-turn / X-factor reading
+}
+DEPTH_TURN = 0.65                   # |across · camera-z| above this: the turn is mostly depth, so low confidence
+BEFORE_SWING, AFTER_SWING = 20, 12  # frames either side of contact, matching the 3D study window
+
+
+def hip_bend(k, side):
+    """Bend at one hip, 0 = thigh in line with the trunk (a standing player)."""
+    sh = L_SHOULDER if side == "left" else R_SHOULDER
+    hip = L_HIP if side == "left" else R_HIP
+    kn = L_KNEE if side == "left" else R_KNEE
+    return bend(k[sh], k[hip], k[kn])
+
+
+def _across(k, left, right, up):
+    v = k[right] - k[left]
+    v = v - up * (v @ up)
+    return unit(v)
+
+
+def turn_deg_up(now, setup, up):
+    """Signed turn from setup to now, around `up`. + = toward the player's right (the across vector turns that way)."""
+    c = float(np.clip(now @ setup, -1, 1))
+    s = float(np.cross(setup, now) @ up)
+    # Camera space is y-down, so the raw cross-product sign is opposite the player's own right.
+    return float(-np.degrees(np.arctan2(s, c)))
+
+
+def hand_px(K, k2, frame):
+    """Hand length in picture pixels, or None."""
+    if k2 is None:
+        return None
+    k = K[frame].astype(float); q = np.asarray(k2[frame], float)
+    segs = ((L_SHOULDER, L_HIP), (R_SHOULDER, R_HIP), (L_HIP, L_KNEE), (R_HIP, R_KNEE), (L_SHOULDER, R_SHOULDER), (L_KNEE, L_ANKLE), (R_KNEE, R_ANKLE))
+    scale = max(float(np.linalg.norm(q[a] - q[b]) / (np.linalg.norm(k[a] - k[b]) + 1e-9)) for a, b in segs)
+    return HAND_M * scale
+
+
+def frame_row(k, up, hand, floor_ok, hide, rough, unsure):
+    """Angles on one frame, with the same withholding rules as at_contact. k: 70 x 3 camera space."""
+    row = dict(
+        knee_left_deg=bend(k[L_HIP], k[L_KNEE], k[L_ANKLE]),
+        knee_right_deg=bend(k[R_HIP], k[R_KNEE], k[R_ANKLE]),
+        hip_left_deg=hip_bend(k, "left"),
+        hip_right_deg=hip_bend(k, "right"),
+        side_bend_deg=side_bend(k, up) if floor_ok else None,
+    )
+    row.update(arm(k, hand))
+    if unsure:
+        for key in ("wrist_extension_deg", "wrist_deviation_deg", "forearm_rotation_deg", "elbow_bend_deg"):
+            row[key] = None
+    else:
+        if hide:
+            row["wrist_extension_deg"] = row["wrist_deviation_deg"] = row["forearm_rotation_deg"] = None
+        elif rough:
+            row["forearm_rotation_deg"] = None
+        if row.get("elbow_bend_deg") is not None and row["elbow_bend_deg"] < STRAIGHT_ARM_DEG:
+            row["forearm_rotation_deg"] = None
+    return row
+
+
+def _smooth_series(vals, n=5):
+    """Running mean that skips blanks. A blank stays blank. Ends use the frames that exist."""
+    vals = list(vals); T = len(vals); out = [None] * T; half = n // 2
+    for i in range(T):
+        if vals[i] is None:
+            continue
+        win = [vals[j] for j in range(max(0, i - half), min(T, i + half + 1)) if vals[j] is not None]
+        out[i] = round(float(sum(win) / len(win)), 1) if win else None
+    return out
+
+
+def phases(path, contact, a0, a1, forward=None):
+    """Setup, backswing top, contact, finish as frame indices.
+
+    path: T x 3 of the paddle tip or the paddle hand.
+    Backswing top is the frame before contact where the path is farthest back along -forward
+    (or farthest from the contact point, if forward is unknown). Setup is the start of the window
+    (or the last nearly-still frame before the backswing). Finish is the end of the window.
+    """
+    path = np.asarray(path, float); T = len(path)
+    contact = int(np.clip(contact, 0, T - 1)); a0 = int(np.clip(a0, 0, contact)); a1 = int(np.clip(a1, contact, T - 1))
+    setup, finish = a0, a1
+    if contact <= a0:
+        return dict(setup=setup, backswing_top=contact, contact=contact, finish=finish)
+    sl = slice(a0, contact + 1)
+    if forward is not None:
+        fw = unit(np.asarray(forward, float)); back = -(path[sl] - path[contact]) @ fw
+        top = a0 + int(np.argmax(back))
+    else:
+        d = np.linalg.norm(path[sl] - path[contact], axis=1)
+        top = a0 + int(np.argmax(d))
+    # Setup: the last nearly still frame before the backswing, else the start of the window.
+    if T > 1:
+        spd = np.r_[0.0, np.linalg.norm(np.diff(path, axis=0), axis=1)]
+        quiet = 0.012
+        for i in range(top, a0 - 1, -1):
+            if spd[i] <= quiet:
+                setup = i
+                break
+    return dict(setup=int(setup), backswing_top=int(top), contact=int(contact), finish=int(finish))
+
+
+def series(K, up, hand="right", k2=None, hand_share=None, contact=None, path=None, forward=None, a0=None, a1=None):
+    """Per-frame angles through the swing, smoothed, with phases and a confidence per angle.
+
+    K: T x 70 x 3 camera space. Returns a dict ready for shots.json.
+    """
+    K = np.asarray(K, float); T = len(K)
+    contact = int(np.clip(0 if contact is None else contact, 0, T - 1))
+    a0 = max(0, contact - BEFORE_SWING) if a0 is None else int(a0)
+    a1 = min(T - 1, contact + AFTER_SWING) if a1 is None else int(a1)
+    up_lvl, up_roll, floor_ok = level_up(up)
+    unsure = hand_share is not None and not (float(hand_share) < HAND_SHARE_UNSURE[0] or float(hand_share) > HAND_SHARE_UNSURE[1])
+    px = hand_px(K, k2, contact)
+    rough = bool(px is None or px < ROUGH_HAND_PX)
+    hide_n = 0
+    if k2 is not None:
+        hide_n = sum(hand_hidden(K[i], k2[i], hand) for i in range(a0, a1 + 1))
+    hidden_swing = k2 is not None and hide_n * 2 > (a1 - a0 + 1)
+
+    raw = {key: [] for key in SERIES_KEYS}
+    sh0 = hip0 = None
+    frames = list(range(a0, a1 + 1))
+    for i in frames:
+        k = K[i]
+        hide = bool(k2 is not None and hand_hidden(k, k2[i], hand))
+        row = frame_row(k, up_lvl, hand, floor_ok, hide, rough, unsure)
+        across_sh = _across(k, L_SHOULDER, R_SHOULDER, up_lvl)
+        across_hip = _across(k, L_HIP, R_HIP, up_lvl)
+        if sh0 is None:
+            sh0, hip0 = across_sh, across_hip
+        row["shoulder_turn_deg"] = turn_deg_up(across_sh, sh0, up_lvl)
+        row["hip_turn_deg"] = turn_deg_up(across_hip, hip0, up_lvl)
+        row["separation_deg"] = round(row["shoulder_turn_deg"] - row["hip_turn_deg"], 1)
+        for key in SERIES_KEYS:
+            raw[key].append(row.get(key))
+
+    curves = {key: _smooth_series(raw[key]) for key in SERIES_KEYS}
+    why = {}
+    if not floor_ok:
+        why["side_bend_deg"] = "floor too unclear to tell"
+    if unsure:
+        why["elbow_bend_deg"] = why["wrist_extension_deg"] = why["wrist_deviation_deg"] = why["forearm_rotation_deg"] = "hitting hand not clear"
+    elif hidden_swing:
+        why["wrist_extension_deg"] = why["wrist_deviation_deg"] = why["forearm_rotation_deg"] = "hand hidden by the body"
+    elif rough:
+        why["forearm_rotation_deg"] = "hand too small to tell"
+        why["wrist_extension_deg"] = "hand small: read the direction, not the degree"
+        why["wrist_deviation_deg"] = "hand small: read the direction, not the degree"
+
+    conf = dict(CONF_NOTE)
+    if not floor_ok:
+        conf["side_bend_deg"] = "withheld"
+    if unsure:
+        for key in ("elbow_bend_deg", "wrist_extension_deg", "wrist_deviation_deg", "forearm_rotation_deg"):
+            conf[key] = "withheld"
+    elif hidden_swing:
+        for key in ("wrist_extension_deg", "wrist_deviation_deg", "forearm_rotation_deg"):
+            conf[key] = "withheld"
+    elif rough:
+        conf["forearm_rotation_deg"] = "withheld"
+        conf["wrist_extension_deg"] = conf["wrist_deviation_deg"] = "rough"
+    # Turn: weaker when the shoulder line lies along camera depth (z).
+    mid = K[contact]
+    sh_across = mid[R_SHOULDER] - mid[L_SHOULDER]
+    if abs(unit(sh_across)[2]) > DEPTH_TURN:
+        conf["shoulder_turn_deg"] = "low"
+        why["shoulder_turn_deg"] = "weaker from this camera angle: the shoulders turn toward or away from the lens"
+    hip_across = mid[R_HIP] - mid[L_HIP]
+    if abs(unit(hip_across)[2]) > DEPTH_TURN:
+        conf["hip_turn_deg"] = "low"
+        why["hip_turn_deg"] = "weaker from this camera angle: the hips turn toward or away from the lens"
+    if conf.get("shoulder_turn_deg") == "low" or conf.get("hip_turn_deg") == "low":
+        conf["separation_deg"] = "low"
+        why["separation_deg"] = "weaker from this camera angle: chest and hip turn both use depth"
+
+    ph = phases(path if path is not None else K[:, HAND[hand]["wr"]], contact, a0, a1, forward)
+    # A 5-frame mean smears a contact spike (a 50 deg knee read 26). Keep the marked frames on the raw reading.
+    for mark in (ph["setup"], ph["backswing_top"], ph["contact"], ph["finish"]):
+        if mark in frames:
+            i = frames.index(mark)
+            for key in SERIES_KEYS:
+                if raw[key][i] is not None:
+                    curves[key][i] = round(float(raw[key][i]), 1)
+    # Pack curves as lists aligned with `frames` (window only), plus the full-clip index of each sample.
+    return dict(
+        frames=frames,
+        setup=ph["setup"], backswing_top=ph["backswing_top"], contact=ph["contact"], finish=ph["finish"],
+        curves=curves,
+        confidence=conf,
+        withheld=why,
+        hand=hand,
+        hand_px=None if px is None else round(float(px), 1),
+        up_sideways_tilt_deg=round(float(up_roll), 1),
+        note="Single-camera 3D. Depth toward or away from the lens is the weak axis. Degrees are about, not lab measurements.",
+    )
+
+
+def at_frame(series_dict, frame):
+    """The smoothed angles at one clip frame, or None if that frame is outside the window."""
+    frames = series_dict.get("frames") or []
+    if frame not in frames:
+        return None
+    i = frames.index(frame)
+    out = {}
+    for key, curve in (series_dict.get("curves") or {}).items():
+        out[key] = curve[i] if i < len(curve) else None
+    return out
+
+
+def compare_series(a, b):
+    """Angle differences at contact, and the largest gap through the overlapping swing. a, b: series dicts."""
+    out = dict(at_contact={}, peak_gap={})
+    fa, fb = a.get("frames") or [], b.get("frames") or []
+    ia = fa.index(a["contact"]) if a.get("contact") in fa else None
+    ib = fb.index(b["contact"]) if b.get("contact") in fb else None
+    for key in SERIES_KEYS:
+        ca, cb = (a.get("curves") or {}).get(key) or [], (b.get("curves") or {}).get(key) or []
+        va = ca[ia] if ia is not None and ia < len(ca) else None
+        vb = cb[ib] if ib is not None and ib < len(cb) else None
+        out["at_contact"][key] = None if va is None or vb is None else round(float(va) - float(vb), 1)
+        # Align both curves at contact and compare the overlapping offsets.
+        gaps = []
+        if ia is not None and ib is not None:
+            for d in range(-BEFORE_SWING, AFTER_SWING + 1):
+                ja, jb = ia + d, ib + d
+                if 0 <= ja < len(ca) and 0 <= jb < len(cb) and ca[ja] is not None and cb[jb] is not None:
+                    gaps.append(abs(ca[ja] - cb[jb]))
+        out["peak_gap"][key] = round(float(max(gaps)), 1) if gaps else None
+    return out
