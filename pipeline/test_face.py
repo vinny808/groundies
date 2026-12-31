@@ -224,3 +224,36 @@ def N_towards_camera(R, r, N):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EdgeOn(unittest.TestCase):
+    """A paddle seen edge-on from the side: the bar's lean from upright is the face's tilt."""
+    def bar(self, lean_deg, T=6, at=3, length=90, width=18):
+        import cv2
+        m = np.zeros((T, 300, 400), np.uint8); a = np.radians(lean_deg); ax = np.array([np.sin(a), -np.cos(a)]); nr = np.array([ax[1], -ax[0]])
+        c = np.array([200.0, 150.0]); pts = np.array([c + ax * length / 2 + nr * width / 2, c + ax * length / 2 - nr * width / 2, c - ax * length / 2 - nr * width / 2, c - ax * length / 2 + nr * width / 2])
+        for i in range(T): cv2.fillPoly(m[i], [np.round(pts).astype(np.int32)], 1)
+        return m.astype(bool)
+
+    def test_upright_bar_is_square(self):
+        r = SL.edge_reading(self.bar(0), 3, np.array([-30.0, 0.0])); self.assertEqual(r["face_word"], "square"); self.assertLessEqual(abs(r["face_deg"]), 1)
+
+    def test_top_leaning_to_the_target_is_closed(self):
+        r = SL.edge_reading(self.bar(-12), 3, np.array([-30.0, -2.0]))          # ball sent left; top of the paddle leans left
+        self.assertEqual(r["face_word"], "closed"); self.assertAlmostEqual(abs(r["face_deg"]), 12, delta=1.5)
+
+    def test_top_leaning_back_from_the_target_is_open(self):
+        r = SL.edge_reading(self.bar(12), 3, np.array([-30.0, -2.0]))
+        self.assertEqual(r["face_word"], "open"); self.assertAlmostEqual(abs(r["face_deg"]), 12, delta=1.5)
+
+    def test_the_same_lean_reads_the_other_way_for_a_ball_sent_right(self):
+        r = SL.edge_reading(self.bar(12), 3, np.array([30.0, 0.0])); self.assertEqual(r["face_word"], "closed")
+
+    def test_a_broad_outline_is_not_read_this_way(self):
+        self.assertIsNone(SL.edge_reading(self.bar(5, width=70), 3, np.array([-30.0, 0.0])))
+
+    def test_a_ball_pushed_mostly_up_or_down_gives_no_reading(self):
+        self.assertIsNone(SL.edge_reading(self.bar(5), 3, np.array([-5.0, -30.0]))); self.assertIsNone(SL.edge_reading(self.bar(5), 3, None))
+
+    def test_a_bar_lying_along_the_shot_is_not_a_face(self):
+        self.assertIsNone(SL.edge_reading(self.bar(85), 3, np.array([-30.0, 0.0])))

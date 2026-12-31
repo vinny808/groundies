@@ -50,6 +50,19 @@ def prep():
     def face_at(p,fh,dv):
         r=SL.face_reading(fits[p],SCENE if SCENE is not None else Mw[1],SL.contact_frame(ball,int(fh)),FPS,dv,up_alt=None if SCENE is not None else up_body)
         r['face_up_from']='upright edges in the scene' if SCENE is not None else 'the floor under the player and the player\'s own stance'
+        # When the 3D reading is withheld and the paddle is seen edge-on at contact (a camera to the side), the angle can
+        # be read straight off the picture instead (SL.edge_reading). It is given as 'about', with its spread over the
+        # frames round contact, and says how it was read.
+        if r.get('face_confidence')=='unsure' and dv is not None:
+            try:
+                fh_=SL.contact_frame(ball,int(fh)); roll=np.array([SCENE[0],SCENE[1]]) if SCENE is not None else (0.0,-1.0)
+                er=SL.edge_reading(masks[p],fh_,np.asarray(dv,float),up2=roll)
+                if er:
+                    w_=er['face_word']; rng=f" (between {min(abs(er['lo']),abs(er['hi']))} and {max(abs(er['lo']),abs(er['hi']))} deg round contact)" if er['hi']-er['lo']>=4 and er['lo']*er['hi']>0 else ''
+                    r.update(face_deg=er['face_deg'],face_other_reading_deg=None,face_word=w_,face_confidence='likely',face_why=None,face_method='paddle seen edge-on from the side',
+                             face_edge_lo=er['lo'],face_edge_hi=er['hi'],face_edge_frames=er['frames'],face_edge_thin=er['thin'],
+                             face_text=('face about square' if w_=='square' else f"face about {abs(er['face_deg'])} deg {w_}")+rng+', read from the side')
+            except Exception as e_: print('edge reading failed:',e_,flush=True)
         if scene_up: r['scene_up_pitch_deg']=scene_up['pitch_deg']; r['scene_up_spread_deg']=scene_up['spread_deg']; r['scene_up_edges']=scene_up['inliers']
         return r
     tw=lambda X: (X@Mw.T)+np.array([0,c0,0],np.float32); Vw=tw(V); pc=Vw.mean(2); lo=pc.reshape(-1,3).min(0); hi=pc.reshape(-1,3).max(0); centre=np.array([(lo[0]+hi[0])/2,0.95,(lo[2]+hi[2])/2],np.float32); span=float(np.hypot(hi[0]-lo[0],hi[2]-lo[2])); dist=float(max(7.5,5.0+1.5*span)) if P<3 else float(max(9,(span/2+1.5)/0.34))

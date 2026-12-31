@@ -192,6 +192,32 @@ def face_reading(R,up,fh,fps=None,dv=None,up_alt=None):
           'range':f"face {word(d1)}, between {lo:.0f} and {hi:.0f} deg",'unsure':'face angle not clear on this shot'}[conf]
     if conf=='unsure': out['face_deg']=None; out['face_other_reading_deg']=None
     out.update(face_word=word(d1) if conf!='unsure' else None,face_confidence=conf,face_why=why,face_text=text); return out
+THIN_MAX=0.5       # outline width over length: at or under this the paddle is seen near enough edge-on for edge_reading
+EDGE_PX=40.0       # the outline must be at least this long in the picture
+def edge_reading(masks,fh,dv,mscale=2.0,up2=(0.0,-1.0)):
+    """The face angle read straight off the picture, for a paddle seen edge-on (a camera to the side of the shot).
+    Seen edge-on, the paddle is a thin bar and its face points along the picture, square to the bar; so the bar's lean
+    from upright IS the face's tilt, with no 3D fit, no guess at depth and no choice between two turns. Which way it
+    faces is the way the ball was pushed (dv, the ball's change of velocity in the picture, which must be mostly
+    sideways). masks: T x h x w outlines of this player's paddle; fh: contact frame; up2: up in the picture.
+    Returns None when it does not apply, else dict(face_deg, face_word, lo, hi, frames, thin): the reading on the
+    contact frame, and the least and most over that frame and its neighbours (the paddle turns fast through the ball,
+    so one frame's doubt about when contact was is a real doubt about the angle)."""
+    if dv is None or abs(dv[0])<2*abs(dv[1]) or abs(dv[0])<1e-6: return None
+    tgt=np.array([np.sign(dv[0]),0.0]); up2=unit(np.asarray(up2,float)); got={}
+    for i in range(max(0,fh-1),min(len(masks),fh+3)):
+        ys,xs=np.where(masks[i])
+        if len(xs)<25: continue
+        P=np.stack([(xs+0.5)*mscale,(ys+0.5)*mscale],1); Q=P-P.mean(0); ev,evec=np.linalg.eigh(np.cov(Q.T)); ax,nr=evec[:,1],evec[:,0]
+        La=float(np.ptp(Q@ax)); Wa=float(np.percentile(Q@nr,98)-np.percentile(Q@nr,2))
+        if La<EDGE_PX or Wa/La>THIN_MAX: continue
+        n=nr if nr@tgt>0 else -nr
+        if abs(n@tgt)<0.7: continue                       # the bar lies along the shot, not across it: not a face seen edge-on
+        got[i]=(float(np.degrees(np.arcsin(np.clip(n@up2,-1,1)))),Wa/La)
+    if fh not in got and fh+1 not in got: return None
+    k=fh if fh in got else fh+1; d=got[k][0]; vals=[v[0] for v in got.values()]
+    word=lambda d: 'square' if abs(d)<5 else ('open' if d>0 else 'closed')
+    return dict(face_deg=round(d),face_word=word(d),lo=round(min(vals)),hi=round(max(vals)),frames=sorted(int(q) for q in got),thin=round(got[k][1],2))
 def paddle_geometry(G,a,n):
     w=np.cross(a,n); pts=[]; r=0.045; h0,h1,hw=GRIP,LT,FACE_W/2
     for cxs,cys,a0 in [(hw-r,h1-r,0),(-(hw-r),h1-r,90),(-(hw-r),h0+r,180),(hw-r,h0+r,270)]:
