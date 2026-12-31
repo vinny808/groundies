@@ -248,7 +248,12 @@ def _joint_angles(Ks, f, up, hand, k2, hand_share=None):
     """Each knee, side bend, elbow, wrist and forearm rotation at contact (joints.py). Never lets a hit go unmeasured."""
     try:
         import joints
-        return joints.at_contact(Ks, f, up, hand if hand in ("left", "right") else "right", k2, hand_share)
+        out = joints.at_contact(Ks, f, up, hand if hand in ("left", "right") else "right", k2, hand_share)
+        try:
+            out["angles"] = joints.series(Ks, up, hand if hand in ("left", "right") else "right", k2, hand_share, contact=f)
+        except Exception as e:
+            out["angles_error"] = str(e)[:120]
+        return out
     except Exception as e:
         return dict(joint_angles_error=str(e)[:120])
 
@@ -531,6 +536,14 @@ def attach_to_events(folder, events, fps=30.0, speeds_are_real=False, ball_event
             )
             rec["mechanics_fps"] = round(float(fps or 30.0), 2)
             rec["mechanics_speeds_are_real"] = bool(speeds_are_real)
+            try:
+                import chain, footwork
+                bounces = [int(e["frame"]) for e in (ball_events or []) if e.get("kind") == "bounce" or e.get("event") == "bounce"]
+                rec["chain"] = chain.measure(K[p], fps=fps or 30.0, hand=row.get("hand") or "right", contact=int(row["frame"]))
+                rec["footwork"] = footwork.measure(K[p], fps=fps or 30.0, hand=row.get("hand") or "right",
+                                                   contact=int(row["frame"]), bounces=bounces)
+            except Exception as e:
+                rec["chain_error"] = str(e)[:120]
             row.update(rec)
         except Exception as e:
             row["mechanics_error"] = str(e)[:160]

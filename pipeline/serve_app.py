@@ -353,17 +353,16 @@ def _share_out(todo, local, remote, stopped, extra, report, patience=240.0, poll
     return dict(done), state["gone"]
 
 
-STUDY_LIMIT = 300          # seconds one hit's 3D study may take (about 25 s on two CPUs when measured) before it is given up
+STUDY_LIMIT = 420          # seconds one hit's 3D study may take (more views and overlays than 0.14) before it is given up
 STUDY_HITS_MAX = 8            # at most this many hits of one clip get a 3D study
 
 
-def _join_studies(d, parts):
-    """Join the hits' 3D studies, in order, into d/study.mp4. They share one encoding, so nothing is encoded again.
-    A part that does not play is left out. True if d/study.mp4 is there and as long as its parts together; otherwise
-    there is no d/study.mp4, so the page offers no study."""
+def _join_studies(d, parts, name="study"):
+    """Join the hits' 3D studies, in order, into d/{name}.mp4. They share one encoding, so nothing is encoded again.
+    A part that does not play is left out. True if the joined file is there and as long as its parts together."""
     import subprocess
     parts = [x for x in parts if os.path.exists(x) and os.path.getsize(x) > 1000]
-    out, tmp = f"{d}/study.mp4", f"{d}/study_all.mp4"
+    out, tmp = f"{d}/{name}.mp4", f"{d}/{name}_all.mp4"
     for x in (out, tmp):
         if os.path.exists(x):
             os.remove(x)
@@ -374,8 +373,8 @@ def _join_studies(d, parts):
         parts = [x for x in parts if secs(x) > 0]             # a part that does not play is left out; the others are kept
         if not parts:
             return False
-        open(f"{d}/study.txt", "w").write("".join("file '" + x.replace("'", "'\\''") + "'\n" for x in parts))
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", f"{d}/study.txt", "-c", "copy", "-movflags", "+faststart", tmp],
+        open(f"{d}/{name}.txt", "w").write("".join("file '" + x.replace("'", "'\\''") + "'\n" for x in parts))
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", f"{d}/{name}.txt", "-c", "copy", "-movflags", "+faststart", tmp],
                        capture_output=True, timeout=300)
         if os.path.exists(tmp) and abs(secs(tmp) - sum(secs(x) for x in parts)) < 0.5:
             os.replace(tmp, out)
@@ -508,7 +507,7 @@ def _result_counts(d, p):
 @modal.concurrent(max_inputs=20)
 @modal.asgi_app()
 def web():
-    import json, re, secrets, subprocess, sys, time
+    import json, re, secrets, shutil, subprocess, sys, time
     from fastapi import FastAPI, Header, HTTPException, Request
     from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
@@ -675,6 +674,13 @@ def web():
                                                    env=dict(env, STUDY_HIT=str(hk), STUDY_EXPORT=f"{wd}/scene_{hk}.bin"), cwd="/tmp", timeout=STUDY_LIMIT)
                                 if r.returncode == 0 and os.path.exists(f"{wd}/study_part.mp4"):
                                     os.replace(f"{wd}/study_part.mp4", f"{wd}/study.mp4" if hk == 0 else f"{wd}/study_{hk}.mp4")
+                                    try:
+                                        rs = subprocess.run([sys.executable, f"{CODE_DIR}/breakdown.py", f"{wd}/steps_part.mp4", scratch],
+                                                            capture_output=True, text=True, env=dict(env, STUDY_HIT=str(hk)), cwd="/tmp", timeout=STUDY_LIMIT)
+                                        if rs.returncode == 0 and os.path.exists(f"{wd}/steps_part.mp4"):
+                                            os.replace(f"{wd}/steps_part.mp4", f"{wd}/steps.mp4" if hk == 0 else f"{wd}/steps_{hk}.mp4")
+                                    except Exception:
+                                        pass
                                 else:
                                     if hk == 0 or "no such hit" not in ((r.stderr or "") + (r.stdout or "")):
                                         open(f"{wd}/study_error.txt", "w").write(((r.stderr or "") + (r.stdout or ""))[-2000:])
@@ -701,10 +707,11 @@ def web():
             scenes = [f"{w['dir']}/scene_{k}.bin" for w in hit_wins for k in range(STUDY_HITS_MAX) if os.path.exists(f"{d}/{w['dir']}/scene_{k}.bin")]
             json.dump(scenes, open(f"{d}/scenes.json", "w"))
             has_study = _join_studies(d, [f"{d}/{w['dir']}/{n}" for w in hit_wins for n in ["study.mp4"] + [f"study_{k}.mp4" for k in range(1, STUDY_HITS_MAX)]])
+            has_steps = _join_studies(d, [f"{d}/{w['dir']}/{n}" for w in hit_wins for n in ["steps.mp4"] + [f"steps_{k}.mp4" for k in range(1, STUDY_HITS_MAX)]], name="steps")
             st = _read_status(job)
             _write_status(job, state="done", step="Done", pct=100, finished=time.time(),
                           summary=dict(mode="hits", frames=p["video_frames"],
-                                       gpu_frames=p["gpu_frames"] + p.get("scout_frames", 0), gpu_seconds=st.get("gpu_seconds"), no_video=not has_video, study=has_study, scenes=len(scenes),
+                                       gpu_frames=p["gpu_frames"] + p.get("scout_frames", 0), gpu_seconds=st.get("gpu_seconds"), no_video=not has_video, study=has_study, steps=has_steps, scenes=len(scenes),
                                        **_result_counts(d, p)))
             return "done"
         _background(job, work, (f"{_urls()[0]}/api/check",), 7200)
@@ -764,7 +771,7 @@ def web():
             names = json.load(open(f"{JOBS}/{job}/scenes.json"))
         except (OSError, ValueError):
             raise HTTPException(404, "Not ready")
-        if not 0 <= n < len(names) or not re.fullmatch(r"w\d+/scene_\d+\.bin", names[n]) or not os.path.exists(f"{JOBS}/{job}/{names[n]}"):
+        if not 0 <= n < len(names) or not re.fullmatch(r"(w\d+/)?scene_\d+\.bin", names[n]) or not os.path.exists(f"{JOBS}/{job}/{names[n]}"):
             raise HTTPException(404, "No such swing")
         return FileResponse(f"{JOBS}/{job}/{names[n]}", media_type="application/octet-stream")
 
@@ -775,6 +782,14 @@ def web():
         if not os.path.exists(p):
             raise HTTPException(404, "Not ready")
         return FileResponse(p, media_type="video/mp4", filename="groundies-3d-study.mp4")
+
+    @api.get("/api/steps/{job}")
+    def steps(job: str, x_access_code: str = Header(None)):
+        need(job, x_access_code)
+        p = f"{JOBS}/{job}/steps.mp4"
+        if not os.path.exists(p):
+            raise HTTPException(404, "Not ready")
+        return FileResponse(p, media_type="video/mp4", filename="groundies-teaching-steps.mp4")
 
     @api.get("/api/video/{job}")
     def video(job: str, x_access_code: str = Header(None)):
@@ -881,16 +896,32 @@ def analyze():
         a = [sys.executable, f"{CODE_DIR}/shots.py", d, f"{d}/clip.mp4", "auto"] + ([] if prm["slowmo"] else ["30"])
         r1 = subprocess.run(a, capture_output=True, text=True, env=env, cwd="/tmp")
         _write_status(job, step="Drawing the breakdown video", pct=90)
+        scratch = f"/tmp/draw_{job}_clip"
         r2 = subprocess.run([sys.executable, f"{CODE_DIR}/render.py", d, f"{d}/clip.mp4", f"{d}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]),
-                            capture_output=True, text=True, env=env, cwd="/tmp")
+                            capture_output=True, text=True, env=dict(env, GROUNDIES_TMP=scratch), cwd="/tmp")
         if not os.path.exists(f"{d}/breakdown.mp4"):
             open(f"{d}/error.txt", "a").write((r2.stderr or "")[-3000:] + "\n")
             raise RuntimeError("Drawing the video failed")
+        has_study = has_steps = False; scenes = []
+        if os.path.exists(f"{scratch}/game_scene.npz"):
+            try:
+                r = subprocess.run([sys.executable, f"{CODE_DIR}/study.py", f"{d}/study.mp4", scratch], capture_output=True, text=True,
+                                   env=dict(env, STUDY_HIT="0", STUDY_EXPORT=f"{d}/scene_0.bin"), cwd="/tmp", timeout=STUDY_LIMIT)
+                has_study = r.returncode == 0 and os.path.exists(f"{d}/study.mp4")
+                if os.path.exists(f"{d}/scene_0.bin"):
+                    scenes = ["scene_0.bin"]; json.dump(scenes, open(f"{d}/scenes.json", "w"))
+                rs = subprocess.run([sys.executable, f"{CODE_DIR}/breakdown.py", f"{d}/steps.mp4", scratch],
+                                    capture_output=True, text=True, env=dict(env, STUDY_HIT="0"), cwd="/tmp", timeout=STUDY_LIMIT)
+                has_steps = rs.returncode == 0 and os.path.exists(f"{d}/steps.mp4")
+            except Exception as e:
+                open(f"{d}/study_error.txt", "w").write(f"{type(e).__name__}: {e}"[-2000:])
+        shutil.rmtree(scratch, ignore_errors=True)
         if r1.returncode != 0:
             open(f"{d}/error.txt", "a").write((r1.stderr or "")[-3000:] + "\n")
         _write_status(job, state="done", step="Done", pct=100, finished=time.time(),
                       summary=dict(mode="clip", players=res.get("players"), frames=res.get("frames"), size=[W, H],
-                                   shots_ok=r1.returncode == 0, gpu_seconds=round(time.time() - t0)))
+                                   shots_ok=r1.returncode == 0, gpu_seconds=round(time.time() - t0),
+                                   study=has_study, steps=has_steps, scenes=len(scenes)))
         return "done"
 
     @api.post("/stop/{job}")

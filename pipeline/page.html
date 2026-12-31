@@ -114,8 +114,10 @@
     <h2>Breakdown</h2>
     <div class="stepper speeds hidden" id="which">
       <button class="ghost on" data-which="video">Breakdown</button>
-      <button class="ghost" data-which="study">3D study: ten views</button>
+      <button class="ghost" data-which="study">3D study</button>
+      <button class="ghost hidden" data-which="steps" id="stepsTab">Teaching steps</button>
       <button class="ghost hidden" data-which="viewer" id="viewerTab">3D: your own angle</button>
+      <button class="ghost hidden" data-which="compare" id="compareTab">Compare two hits</button>
     </div>
     <div id="viewer" class="hidden">
       <canvas id="v3d" style="width:100%; aspect-ratio:1/1; border-radius:10px; background:#10141a; display:block; touch-action:none;"></canvas>
@@ -136,6 +138,21 @@
       <button class="ghost on" data-rate="1">Full speed</button>
     </div>
     <div id="frameMsg" class="msg dim">Drag the wheel to move frame by frame.</div>
+    <div id="angleRead" class="msg dim"></div>
+    <canvas id="angleChart" class="hidden" width="720" height="220" style="width:100%; border-radius:10px; background:#0d1117; margin-top:10px;"></canvas>
+    <div id="chainBox" class="msg dim"></div>
+    <div id="compareBox" class="hidden">
+      <h2>Compare two hits</h2>
+      <p class="dim" style="font-size:14px">Lined up at contact. Pick two hits from this video, or another saved video.</p>
+      <div class="row"><div><label>Hit A</label><select id="cmpA"></select></div><div><label>Hit B</label><select id="cmpB"></select></div></div>
+      <div class="row" style="margin-top:10px"><div><label>Other video for B (optional)</label><select id="cmpJob"></select></div></div>
+      <div class="row" style="margin-top:10px">
+        <canvas id="cmp3a" style="width:100%; aspect-ratio:1/1; border-radius:10px; background:#10141a;"></canvas>
+        <canvas id="cmp3b" style="width:100%; aspect-ratio:1/1; border-radius:10px; background:#10141a;"></canvas>
+      </div>
+      <div class="wheel" id="cWheel" role="slider" tabindex="0" aria-label="Drag to move both swings"><div class="mark"></div></div>
+      <div id="cmpDiff" class="msg dim"></div>
+    </div>
     <button class="ghost" id="save">Save to your phone</button>
     <div id="saveMsg" class="msg dim"></div>
     <div id="summary" class="msg dim"></div>
@@ -363,7 +380,7 @@ async function done(job, s) {
     if (cur !== job) return;                                 // another result was opened while this one was loading
     blob = blobs.video = got; $("result").src = urls.video = URL.createObjectURL(blob);
   }
-  show("which", !!m.study && !m.no_video); show("viewerTab", !!m.scenes); V3.n = m.scenes || 0; V3.k = 0; V3.cache = {}; show("viewer", false); show("result", !m.no_video);
+  show("which", !!m.study && !m.no_video); show("viewerTab", !!m.scenes); show("stepsTab", !!m.steps); show("compareTab", !!m.scenes); V3.n = m.scenes || 0; V3.k = 0; V3.cache = {}; show("viewer", false); show("compareBox", false); show("result", !m.no_video);
   $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o.dataset.which === "video"));
   const secs = Math.round((m.frames || 0) / 30);
   $("summary").textContent = m.mode === "hits" && m.swings != null ? followedText(m, secs) : m.mode === "hits"
@@ -372,7 +389,7 @@ async function done(job, s) {
     : (m.players||0) + " player" + (m.players===1?"":"s") + " tracked over " + (m.frames||0) + " frames. Took " + (m.gpu_seconds||"?") + " s of GPU time.";
   try {
     const r = await fetch("api/shots/" + job, { headers:H() });
-    if (r.ok) table(await r.json(), m);
+    if (r.ok) { SHOTS = await r.json(); table(SHOTS, m); drawAngles(0); fillCompare(); }
   } catch(e) {}
   show("progCard", false); show("resCard"); t0 = 0;
 }
@@ -431,9 +448,10 @@ function table(d, m) {
 // fetched when asked for. Save and the frame buttons act on whichever is showing.
 $("which").querySelectorAll("button").forEach(b => b.onclick = async () => {
   const w = b.dataset.which, job = cur, mine = ++tapNo;      // the latest tap wins: a slow download must not replace what was chosen after it
-  const isV = w === "viewer";
-  show("viewer", isV); show("result", !isV); show("stepper", !isV); show("speeds", !isV); show("save", !isV);
+  const isV = w === "viewer", isC = w === "compare";
+  show("viewer", isV); show("compareBox", isC); show("result", !isV && !isC); show("stepper", !isV && !isC); show("speeds", !isV && !isC); show("save", !isV && !isC);
   if (isV) { $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o === b)); $("result").pause(); $("frameMsg").textContent = ""; openSwing(job, V3.k || 0); return; }
+  if (isC) { $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o === b)); $("result").pause(); openCompare(); return; }
   V3.playing = false;
   if (!blobs[w]) {
     b.disabled = true; $("frameMsg").textContent = "Loading the 3D study…";
@@ -510,7 +528,7 @@ function setFrame3(f) {
   const h = V3.h; if (!h) return; V3.f = Math.max(0, Math.min(h.frames - 1, f)); frame3(h, Math.round(V3.f));
   const at = Math.round(V3.f) === h.hit ? " \u00b7 contact" : "";
   $("vMsg").textContent = "Swing " + (V3.k + 1) + " of " + V3.n + " \u00b7 frame " + (Math.round(V3.f) + 1) + " of " + h.frames + at + " \u00b7 line: " + h.ribbon + " path" + (h.paddle[Math.round(V3.f)] ? "" : " \u00b7 paddle not clear here, not drawn");
-  draw3();
+  draw3(); showAngleRead(h, Math.round(V3.f)); drawAngles(V3.k, Math.round(V3.f));
 }
 function tick3(t) {                                         // half speed; a short hold on the last frame, then round again
   if (!V3.playing || !V3.h) return;
@@ -654,6 +672,108 @@ $("save").onclick = async () => {                    // the share sheet is how a
   $("saveMsg").textContent = "Downloading. On iPhone, look in the Files app under Downloads.";
 };
 $("again").onclick = () => { store.del("g_job"); $("result").pause(); show("resCard", false); show("pickCard"); show("trim", false); $("file").value = ""; library(); };
+
+// Angle curves through the swing, and a readout that follows the frame wheel.
+let SHOTS = null;
+const ANGLE_KEYS = [
+  ["knee_right_deg","R knee"],["knee_left_deg","L knee"],["hip_right_deg","R hip"],["elbow_bend_deg","Elbow"],
+  ["wrist_extension_deg","Wrist ext"],["wrist_deviation_deg","Wrist dev"],["forearm_rotation_deg","Forearm"],
+  ["side_bend_deg","Side bend"],["separation_deg","Chest-hip"]
+];
+function hitRows() { return ((SHOTS && SHOTS.events) || []).filter(e => e.event === "hit" && e.angles); }
+function showAngleRead(h, f) {
+  const hits = hitRows(); const row = hits[V3.k] || hits[0];
+  if (!row || !row.angles) { $("angleRead").textContent = ""; return; }
+  const a = row.angles, frames = a.frames || [], clipF = frames[0] != null ? frames[0] + f : f;
+  const i = frames.indexOf(clipF); const bits = [];
+  ANGLE_KEYS.forEach(([k, lab]) => {
+    const conf = (a.confidence || {})[k];
+    const v = i >= 0 && a.curves[k] ? a.curves[k][i] : null;
+    if (v == null || conf === "withheld") bits.push(lab + ": not shown");
+    else bits.push(lab + " ~" + Math.round(v) + "\u00b0" + (conf === "low" || conf === "rough" ? " (" + conf + ")" : ""));
+  });
+  const marks = [];
+  if (clipF === a.setup) marks.push("setup"); if (clipF === a.backswing_top) marks.push("backswing top");
+  if (clipF === a.contact) marks.push("contact"); if (clipF === a.finish) marks.push("finish");
+  $("angleRead").textContent = (marks.length ? marks.join(", ") + " \u00b7 " : "") + bits.join(" \u00b7 ");
+  if (row.chain) {
+    const ch = row.chain;
+    $("chainBox").textContent = "Kinetic chain: " + (ch.sequence || []).join(" \u2192 ")
+      + (ch.in_order ? " \u00b7 in order" : " \u00b7 out of sequence: " + (ch.out_of_sequence || []).join("; "))
+      + ((ch.gaps_ms || []).length ? " \u00b7 gaps " + ch.gaps_ms.map(g => g.gap_ms + " ms").join(", ") : "");
+  }
+}
+function drawAngles(hitIx, frame) {
+  const hits = hitRows(); const row = hits[hitIx] || hits[0]; const c = $("angleChart");
+  if (!row || !row.angles) { show("angleChart", false); return; }
+  show("angleChart"); const ctx = c.getContext("2d"), W = c.width, H = c.height;
+  ctx.fillStyle = "#0d1117"; ctx.fillRect(0, 0, W, H);
+  const a = row.angles, n = (a.frames || []).length; if (n < 2) return;
+  const cols = ["#ffd23f","#6fdc8c","#7ec8ff","#ff9f6b","#e0a0ff","#f2f2f2","#9ad0c8","#ff7b72","#c8b48a"];
+  ANGLE_KEYS.forEach(([k], ki) => {
+    const ys = a.curves[k] || []; ctx.strokeStyle = cols[ki % cols.length]; ctx.beginPath(); let started = false;
+    ys.forEach((v, i) => { if (v == null) { started = false; return; } const x = 36 + i * (W - 48) / (n - 1), y = H / 2 - v * 0.7;
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y); });
+    ctx.stroke();
+  });
+  const mark = (fr, col, lab) => { const i = a.frames.indexOf(fr); if (i < 0) return; const x = 36 + i * (W - 48) / (n - 1);
+    ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(x, 8); ctx.lineTo(x, H - 8); ctx.stroke();
+    ctx.fillStyle = col; ctx.font = "11px sans-serif"; ctx.fillText(lab, x + 3, 16); };
+  mark(a.setup, "#9aa7b6", "setup"); mark(a.backswing_top, "#9aa7b6", "top"); mark(a.contact, "#ffd23f", "contact"); mark(a.finish, "#9aa7b6", "finish");
+  if (frame != null) { const x = 36 + frame * (W - 48) / (n - 1); ctx.strokeStyle = "#fff"; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  ctx.fillStyle = "#9aa7b6"; ctx.font = "11px sans-serif"; ctx.fillText("Joint angles through the swing (about, degrees). Blank = not trusted.", 36, H - 8);
+}
+
+// Compare two hits, lined up at contact.
+const CMP = { fa:0, ha:null, hb:null };
+function fillCompare() {
+  const hits = hitRows();
+  ["cmpA","cmpB"].forEach(id => { const s = $(id); s.textContent = ""; hits.forEach((h, i) => { const o = document.createElement("option"); o.value = i; o.textContent = (h.t != null ? h.t.toFixed(2) + " s " : "") + (h.shot || "hit"); s.appendChild(o); }); });
+  if (hits.length > 1) $("cmpB").value = 1;
+  const js = $("cmpJob"); js.textContent = ""; const o0 = document.createElement("option"); o0.value = ""; o0.textContent = "This video"; js.appendChild(o0);
+  fetch("api/jobs", { headers:H() }).then(r => r.ok ? r.json() : []).then(list => {
+    (list || []).forEach(j => { if (j.job === cur) return; const o = document.createElement("option"); o.value = j.job; o.textContent = (j.name || j.job) + ""; js.appendChild(o); });
+  }).catch(() => {});
+}
+function drawStick(canvas, scene, f) {
+  const ctx = canvas.getContext("2d"), w = canvas.width = canvas.clientWidth || 280, h = canvas.height = w;
+  ctx.fillStyle = "#10141a"; ctx.fillRect(0, 0, w, h);
+  if (!scene || !scene.joints) { ctx.fillStyle = "#9aa7b6"; ctx.fillText("No joints in this scene", 12, 24); return; }
+  const J = scene.joints[Math.max(0, Math.min(scene.joints.length - 1, f))];
+  const bones = [[5,6],[5,7],[7,62],[6,8],[8,41],[5,9],[6,10],[9,10],[9,11],[11,13],[10,12],[12,14]];
+  const px = p => [w / 2 + p[0] * 90, h * 0.82 - p[1] * 90];
+  ctx.strokeStyle = "#eef2f6"; ctx.lineWidth = 2;
+  bones.forEach(([a, b]) => { if (!J[a] || !J[b]) return; const A = px(J[a]), B = px(J[b]); ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]); ctx.stroke(); });
+  ctx.fillStyle = "#ff9f1a"; [11,12,7,8,41,62].forEach(i => { if (!J[i]) return; const P = px(J[i]); ctx.beginPath(); ctx.arc(P[0], P[1], 3, 0, 7); ctx.fill(); });
+}
+async function loadScene(job, n) {
+  const r = await fetch("api/scene/" + job + "/" + n, { headers:H() }); if (!r.ok) return null;
+  return parseScene(await r.arrayBuffer());
+}
+async function openCompare() {
+  const ia = +$("cmpA").value || 0, ib = +$("cmpB").value || 0, jobB = $("cmpJob").value || cur;
+  CMP.ha = await loadScene(cur, ia); CMP.hb = await loadScene(jobB, ib); CMP.fa = 0;
+  setCompare(0);
+}
+function setCompare(f) {
+  const ha = CMP.ha, hb = CMP.hb; if (!ha || !hb) return;
+  const midA = ha.hit, midB = hb.hit;
+  const fa = Math.max(0, Math.min(ha.frames - 1, midA + f)), fb = Math.max(0, Math.min(hb.frames - 1, midB + f));
+  CMP.fa = f; drawStick($("cmp3a"), ha, fa); drawStick($("cmp3b"), hb, fb);
+  const hits = hitRows(); const A = hits[+$("cmpA").value || 0], B = hits[+$("cmpB").value || 0];
+  if (A && B && A.angles && B.angles && (!$("cmpJob").value)) {
+    const ia = A.angles.frames.indexOf(A.angles.contact), ib = B.angles.frames.indexOf(B.angles.contact);
+    const bits = ANGLE_KEYS.map(([k, lab]) => {
+      const va = A.angles.curves[k] && ia >= 0 ? A.angles.curves[k][ia] : null;
+      const vb = B.angles.curves[k] && ib >= 0 ? B.angles.curves[k][ib] : null;
+      if (va == null || vb == null) return lab + ": not shown";
+      const d = va - vb; return lab + " " + (d >= 0 ? "+" : "") + d.toFixed(0) + "\u00b0";
+    });
+    $("cmpDiff").textContent = "At contact, A minus B: " + bits.join(" \u00b7 ");
+  } else $("cmpDiff").textContent = "Angle differences need both hits from videos that stored angle curves.";
+}
+$("cmpA").onchange = $("cmpB").onchange = $("cmpJob").onchange = () => openCompare();
+makeWheel($("cWheel"), n => { if (!CMP.ha) return 0; const a = CMP.fa; setCompare(a + n); return CMP.fa - a; });
 </script>
 </body>
 </html>

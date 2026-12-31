@@ -40,6 +40,8 @@ One camera sees depth (toward or away from the lens) less well than left-right o
 
 The content-pack caption quotes a mechanics label only when that metric is `ok`. The shot table still shows the label, and marks `low confidence` next to it.
 
+From 0.15.0 each hit also stores `angles` (curves through the swing), `chain` (order of peak segment turn) and `footwork` (steps, ready, paddle-back against the bounce). The same honesty rule applies: a weak reading is left blank or marked low.
+
 ## Limits
 
 - These are coaching cues from a single-camera 3D body, not lab force-plate numbers.

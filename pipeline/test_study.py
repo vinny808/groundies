@@ -141,9 +141,10 @@ class Views(Base):
         self.assertGreater((e[0] - S.centre) @ S.fw, 3); self.assertGreater((e[1] - S.centre) @ S.rt, 3); self.assertLess((e[2] - S.centre) @ S.fw, -3)
 
     def test_choosing_views(self):
-        self.assertEqual(len(study.chosen_views("")), 10); self.assertEqual(len(study.chosen_views("all")), 10)
+        self.assertEqual(len(study.chosen_views("")), 14); self.assertEqual(len(study.chosen_views("all")), 14)
         self.assertEqual([v[0] for v in study.chosen_views("Overhead,Front")], ["Front", "Overhead"])
-        self.assertEqual(study.chosen_views("check"), [study.CHECK_VIEW]); self.assertEqual(len(study.VIEWS), 10)
+        self.assertEqual(study.chosen_views("check"), [study.CHECK_VIEW]); self.assertEqual(len(study.VIEWS), 14)
+        self.assertIn("Grip close-up", [v[0] for v in study.VIEWS]); self.assertIn("Ball flight", [v[0] for v in study.VIEWS])
 
     def test_captions_do_not_say_paddle_for_a_hand_path(self):
         for v in study.VIEWS:
