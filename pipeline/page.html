@@ -458,7 +458,7 @@ async function startHd(job) {
   try {
     const r = await fetch("api/hd/" + job, { method:"POST", headers:H() });
     if (!r.ok) throw new Error("HD render did not start");
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 180; i++) {
       await new Promise(ok => setTimeout(ok, 5000));
       const v = await fetch("api/hd/" + job, { headers:H() });
       if (v.ok) {

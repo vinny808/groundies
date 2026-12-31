@@ -13,6 +13,7 @@ import numpy as np
 
 OUT_FPS = 60.0
 # How far from contact, in source frames, before full smoothing is applied.
+# Contact and the frames either side stay the measured pose.
 CONTACT_HOLD = 2
 
 
@@ -34,13 +35,14 @@ def median_time(X, win=3):
 
 
 def contact_weights(T, contact, hold=CONTACT_HOLD):
-    """0 at contact (keep the measured frame), rising to 1 away from it."""
+    """0 at contact and the frames either side, rising to 1 away from it."""
     t = np.arange(T)
     if contact is None:
         return np.ones(T, float)
-    d = np.abs(t - int(contact))
-    w = np.clip((d - 0) / max(hold, 1), 0.0, 1.0)
-    w[int(np.clip(contact, 0, T - 1))] = 0.0
+    c = int(np.clip(contact, 0, T - 1))
+    d = np.abs(t - c)
+    w = np.clip((d - 1) / max(hold, 1), 0.0, 1.0)
+    w[d <= 1] = 0.0
     return w
 
 
@@ -147,8 +149,9 @@ def steady_paddle(G, A, N, measured, hand, contact=None):
         Ns[i] = unit(n)
     if contact is not None:
         c = int(np.clip(contact, 0, T - 1))
-        if measured[c]:
-            Gs[c], As[c], Ns[c] = G[c], unit(A[c]), unit(N[c])
+        for j in range(max(0, c - 1), min(T, c + 2)):
+            if measured[j] and np.isfinite(G[j]).all():
+                Gs[j], As[j], Ns[j] = G[j], unit(A[j]), unit(N[j])
     return Gs, As, Ns, measured
 
 
@@ -223,6 +226,13 @@ def prepare_motion(verts, keypoints, paddle, ball_cam, contact, src_fps, slow=2.
     N60, _, _ = interp_series(N, src_fps, OUT_FPS, contact, slow)
     A60 = unit(A60).astype(np.float32)
     N60 = unit(N60).astype(np.float32)
+    for i in range(len(A60)):
+        a = A60[i]
+        n = N60[i] - a * float(np.dot(N60[i], a))
+        if np.linalg.norm(n) < 1e-5:
+            n = np.array([0.0, 1.0, 0.0], np.float32)
+            n = n - a * float(np.dot(n, a))
+        N60[i] = unit(n)
     # Ball: interpolate only where both neighbours exist.
     b60, _, _ = interp_series(np.nan_to_num(ball_s, nan=0.0), src_fps, OUT_FPS, contact, slow)
     # Mark frames whose source ball was missing.

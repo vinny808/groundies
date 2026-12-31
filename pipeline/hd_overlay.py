@@ -80,7 +80,9 @@ def callout_plan(hit, two_handed=False):
     knee = hit.get("knee_label") or ""
     knee_ok = hit.get("knee_confidence") == "ok"
 
-    # Default: contact, the thing this product is for.
+    # Default: contact, the thing this product is for. Pills quote a reading
+    # already on the hit. Coaching slogans such as LONGER REACH or STEADIER
+    # PADDLE are not measurements, so they are not drawn.
     plan = dict(
         kicker="AT THE BALL",
         title="THE CONTACT",
@@ -88,20 +90,19 @@ def callout_plan(hit, two_handed=False):
         pill="CONTACT",
         side="TWO-HANDED" if two else "ONE-HANDED",
         why="contact frame",
+        half_speed=True,
     )
     if shoulder is not None and abs(float(shoulder)) >= 25:
         plan.update(kicker="SHOULDERS FIRST", title="THE TURN", joint="shoulder",
                     pill="FULL TURN", why=f"shoulder turn {abs(float(shoulder)):.0f} deg")
     elif zone_ok and zone:
-        reach = "LONGER REACH" if "front" in zone.lower() or "in front" in zone.lower() else zone.upper()
-        plan.update(kicker="WHAT THIS SWING GIVES", title="THE CONTACT", joint="wrist",
-                    pill=reach[:22], why=zone)
+        plan.update(kicker="AT THE BALL", title="THE CONTACT", joint="wrist",
+                    pill=zone.upper()[:22], why=zone)
     elif knee_ok and knee:
         plan.update(kicker="FROM THE GROUND", title="THE LOAD", joint="knee",
                     pill=knee.upper()[:22], why=knee)
-    if two and plan["pill"] == "CONTACT":
-        plan["pill"] = "STEADIER PADDLE"
-        plan["why"] = "two-handed grip"
+    if two:
+        plan["side"] = "TWO-HANDED"
     return plan
 
 
@@ -118,8 +119,8 @@ def draw_chrome(img, plan, panel=None):
     x0, x1 = (0, img.shape[1]) if panel is None else panel
     cx = (x0 + x1) // 2
     if font:
-        kicker_f = ImageFont.truetype(font, 36 if panel is None else 28)
-        title_f = ImageFont.truetype(font, 84 if panel is None else 52)
+        kicker_f = ImageFont.truetype(font, 34 if panel is None else 26)
+        title_f = ImageFont.truetype(font, 78 if panel is None else 48)
     else:
         kicker_f = title_f = ImageFont.load_default()
     kicker = plan.get("kicker", "")
@@ -132,6 +133,12 @@ def draw_chrome(img, plan, panel=None):
         bb = draw.textbbox((0, 0), title, font=title_f)
         tw = bb[2] - bb[0]
         draw.text((cx - tw / 2, 92), title, font=title_f, fill=(247, 248, 251))
+    if plan.get("half_speed") and panel is None:
+        note_f = ImageFont.truetype(font, 28) if font else ImageFont.load_default()
+        note = "HALF SPEED"
+        bb = draw.textbbox((0, 0), note, font=note_f)
+        tw = bb[2] - bb[0]
+        draw.text((cx - tw / 2, img.shape[0] - 64), note, font=note_f, fill=(196, 255, 80))
     img[:] = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
     return img
 
@@ -177,7 +184,7 @@ def draw_joint_callout(img, uv, pill, active=True):
     font = _font_path()
     pil = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
     draw = ImageDraw.Draw(pil)
-    face = ImageFont.truetype(font, 28) if font else ImageFont.load_default()
+    face = ImageFont.truetype(font, 30) if font else ImageFont.load_default()
     label = pill
     bb = draw.textbbox((0, 0), label, font=face)
     tw, th = bb[2] - bb[0], bb[3] - bb[1]

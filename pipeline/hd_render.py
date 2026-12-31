@@ -33,6 +33,28 @@ from hd_scene import (blender_coords, classify_clothes, flatten_face, inflate_cl
 OUT_FPS = 60
 
 
+def clip_fps(clip, fallback=30.0):
+    if not clip or not os.path.exists(clip):
+        return float(fallback)
+    cap = cv2.VideoCapture(clip)
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+    cap.release()
+    return fps if fps > 1.0 else float(fallback)
+
+
+def slow_factor(folder):
+    """Half speed unless the upload was already marked slow motion."""
+    for p in (os.path.join(folder, "params.json"),
+              os.path.join(os.path.dirname(folder.rstrip("/")), "params.json")):
+        if os.path.exists(p):
+            try:
+                if json.load(open(p)).get("slowmo"):
+                    return 1.0
+            except Exception:
+                pass
+    return 2.0
+
+
 def find_blender():
     env = os.environ.get("GROUNDIES_BLENDER")
     if env and os.path.exists(env):
@@ -136,20 +158,24 @@ def _overlay_frames(scene, raw_dir, out_dir, cam, plan):
             continue
         if img.shape[1] != W_OUT or img.shape[0] != H_OUT:
             img = cv2.resize(img, (W_OUT, H_OUT), interpolation=cv2.INTER_AREA)
-        draw_chrome(img, plan)
-        uv = _joint_uv_from_blender(raw_dir, written, plan.get("joint", "wrist"), hand)
+        uv = _joint_uv_from_blender(raw_dir, i, plan.get("joint", "wrist"), hand)
         if uv is None:
             apply_single(img, plan, keys[i], cam, hand=hand, show_callout=True)
         else:
+            draw_chrome(img, plan)
             draw_joint_callout(img, uv, plan.get("pill", "CONTACT"), active=True)
         cv2.imwrite(os.path.join(out_dir, f"o{written:04d}.png"), img)
         written += 1
     return written
 
 
-def render_hit(folder, clip=None, out=None, stills_dir=None, frames=None, src_fps=30.0):
+def render_hit(folder, clip=None, out=None, stills_dir=None, frames=None, src_fps=None):
     t0 = time.time()
-    scene = load_hit(folder, clip, src_fps=src_fps)
+    clip = clip or os.path.join(folder, "clip.mp4")
+    if src_fps is None:
+        src_fps = clip_fps(clip, 30.0)
+    slow = slow_factor(folder)
+    scene = load_hit(folder, clip, src_fps=src_fps, slow=slow)
     _prepare_draw_mesh(scene)
     work = os.path.join(folder, "hd_work")
     os.makedirs(work, exist_ok=True)
@@ -164,6 +190,7 @@ def render_hit(folder, clip=None, out=None, stills_dir=None, frames=None, src_fp
     _run_blender(scene_npz, raw)
     cam = json.load(open(os.path.join(raw, "camera.json")))
     plan = callout_plan(scene.get("hit"), two_handed=scene.get("two_handed"))
+    plan["half_speed"] = slow > 1.01
     over = os.path.join(work, "over")
     if os.path.isdir(over):
         shutil.rmtree(over)
@@ -190,10 +217,16 @@ def render_hit(folder, clip=None, out=None, stills_dir=None, frames=None, src_fp
             if os.path.exists(p):
                 shutil.copy(p, os.path.join(stills_dir, f"hd_{i:04d}.png"))
     elapsed = time.time() - t0
+    rend = {}
+    rp = os.path.join(raw, "render.json")
+    if os.path.exists(rp):
+        rend = json.load(open(rp))
     timing = dict(seconds=round(elapsed, 2), frames=n, fps=OUT_FPS,
                   seconds_per_frame=round(elapsed / max(n, 1), 3),
-                  engine=json.load(open(os.path.join(raw, "render.json"))).get("engine"),
-                  blender=find_blender())
+                  engine=rend.get("engine"), device=rend.get("device"),
+                  compute=rend.get("compute"), samples=rend.get("samples"),
+                  gpu_name=rend.get("gpu_name"), src_fps=src_fps, slow=slow,
+                  half_speed=slow > 1.01, blender=find_blender())
     json.dump(timing, open(os.path.join(folder, "hd_timing.json"), "w"), indent=1)
     return out, timing, scene, plan
 
@@ -227,7 +260,7 @@ def render_compare(folder_a, folder_b, out=None, src_fps=30.0, frames=None):
     cam_a = json.load(open(os.path.join(raw_a, "camera.json")))
     cam_b = json.load(open(os.path.join(raw_b, "camera.json")))
     plan_a = callout_plan(a.get("hit"), two_handed=a.get("two_handed"))
-    plan_b = callout_plan(b.get("hit"), two_handed=b.get("two_handed") or True)
+    plan_b = callout_plan(b.get("hit"), two_handed=b.get("two_handed"))
     title = dict(kicker="WHAT EACH STYLE GIVES", title="THE CONTACT")
     over = os.path.join(work, "over")
     os.makedirs(over, exist_ok=True)
@@ -254,8 +287,11 @@ def render_compare(folder_a, folder_b, out=None, src_fps=30.0, frames=None):
     return out, timing
 
 
-def render_stills(folder, out_dir, clip=None, src_fps=30.0):
-    scene = load_hit(folder, clip, src_fps=src_fps)
+def render_stills(folder, out_dir, clip=None, src_fps=None):
+    clip = clip or os.path.join(folder, "clip.mp4")
+    if src_fps is None:
+        src_fps = clip_fps(clip, 30.0)
+    scene = load_hit(folder, clip, src_fps=src_fps, slow=slow_factor(folder))
     n = len(scene["motion"]["verts"])
     c = scene["motion"]["contact_out"] or n // 2
     frames = sorted(set([0, max(0, c - 8), c, min(n - 1, c + 8), n - 1]))

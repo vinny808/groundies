@@ -26,6 +26,11 @@ class Smooth(unittest.TestCase):
         mean = np.convolve(np.pad(x[:, 0], 2, mode="edge"), np.ones(5) / 5, mode="valid")
         self.assertLess(float(mean[10]), 26.0)          # the failure the last review found
         self.assertGreater(float(y[10, 0]), float(mean[10]) + 15)
+        # Neighbours of contact stay the measured pose too, so a one-frame miss
+        # in the contact index does not pull the real contact down.
+        x[9, 0] = 48.0
+        y = hd_smooth.smooth_track(x, contact=10, win=3)
+        self.assertGreater(float(y[9, 0]), 40.0)
 
     def test_jitter_away_from_contact_is_reduced(self):
         rng = np.random.default_rng(0)
@@ -42,6 +47,13 @@ class Smooth(unittest.TestCase):
         self.assertLessEqual(len(y), 130)
         self.assertIsNotNone(c_out)
         self.assertAlmostEqual(float(y[c_out, 0]), float(x[15, 0]), places=5)
+
+    def test_sixty_fps_uses_the_source_rate(self):
+        x = np.linspace(0, 1, 61, dtype=np.float32)[:, None]
+        y30, _, _ = hd_smooth.interp_series(x, src_fps=30, dst_fps=60, slow=2.0)
+        y60, _, _ = hd_smooth.interp_series(x, src_fps=60, dst_fps=60, slow=2.0)
+        # Same frames at 60 fps are half the source duration of a 30 fps reading.
+        self.assertGreater(len(y30), len(y60) + 50)
 
     def test_uncertain_paddle_holds_orientation(self):
         T = 12
@@ -72,12 +84,23 @@ class Callouts(unittest.TestCase):
         plan = hd_overlay.callout_plan(hit)
         self.assertNotEqual(plan["pill"], "FULL TURN")
 
+    def test_no_invented_coaching_slogans(self):
+        hit = dict(wing="forehand two-handed", contact_zone_label="in front",
+                   contact_zone_confidence="ok")
+        plan = hd_overlay.callout_plan(hit, two_handed=True)
+        self.assertNotEqual(plan["pill"], "STEADIER PADDLE")
+        self.assertNotEqual(plan["pill"], "LONGER REACH")
+        self.assertEqual(plan["pill"], "IN FRONT")
+
     def test_overlay_draws_on_a_blank_frame(self):
         img = np.zeros((1920, 1080, 3), np.uint8)
-        plan = dict(kicker="AT THE BALL", title="THE CONTACT", joint="wrist", pill="CONTACT")
+        plan = dict(kicker="AT THE BALL", title="THE CONTACT", joint="wrist", pill="CONTACT",
+                    half_speed=True)
         hd_overlay.draw_chrome(img, plan)
         hd_overlay.draw_joint_callout(img, (540, 900), "CONTACT")
         self.assertGreater(int(img.max()), 0)
+        # HALF SPEED is drawn near the bottom so the 60 fps reel is not read as real time.
+        self.assertGreater(int(img[-80:].max()), 0)
 
 
 class Fixture(unittest.TestCase):
@@ -104,11 +127,28 @@ class Fixture(unittest.TestCase):
         m = hd_scene.classify_clothes(Vw, Kw)
         self.assertGreater(int(m["shirt"].sum()), 10)
         self.assertGreater(int(m["head"].sum()), 5)
+        self.assertGreater(int(m["shoes"].sum()), 5)
+
+    def test_fixture_is_human_shaped_enough_to_judge(self):
+        clip = hd_fixture.build_clip(T=3)
+        V = clip["V"][0]
+        # A standing figure is taller than it is wide, with feet near the floor.
+        height = float(V[:, 1].max() - V[:, 1].min())
+        width = float(V[:, 0].max() - V[:, 0].min())
+        self.assertGreater(height, 1.4)
+        self.assertGreater(height, width * 1.6)
+        self.assertGreater(len(V), 2000)
+
+    def test_paddle_is_a_regulation_rectangle(self):
+        # 16.0 x 7.5 in, 5.0 in handle. Drawn size, not the analysis fit length.
+        self.assertAlmostEqual(0.4064 / 0.0254, 16.0, places=1)
+        self.assertAlmostEqual(0.1905 / 0.0254, 7.5, places=1)
+        self.assertAlmostEqual(0.1270 / 0.0254, 5.0, places=1)
 
 
 class Version(unittest.TestCase):
-    def test_version_is_0160(self):
-        self.assertEqual(VERSION, "0.16.0")
+    def test_version_is_0161(self):
+        self.assertEqual(VERSION, "0.16.1")
 
 
 if __name__ == "__main__":

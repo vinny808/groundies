@@ -72,7 +72,7 @@ def _hand_from_keys(K, p_unused=None):
     return rw, "right"
 
 
-def load_hit(folder, clip=None, src_fps=30.0):
+def load_hit(folder, clip=None, src_fps=30.0, slow=2.0):
     npz = _npz_path(folder)
     if not npz:
         raise FileNotFoundError(f"{folder}: no shot.npz")
@@ -155,18 +155,21 @@ def load_hit(folder, clip=None, src_fps=30.0):
         ok = np.isfinite(ball_cam[:, 0])
         if ok.any():
             ball_w[ok] = to_world(ball_cam[ok])
-        # A lifted ball that lands under the floor is not a usable 3D point.
-        low = np.isfinite(ball_w[:, 1]) & (ball_w[:, 1] < 0.02)
-        ball_w[low] = np.nan
+        # A lifted ball that lands under the floor still has a usable picture
+        # sighting: sit it on the court rather than dropping the frame.
+        low = np.isfinite(ball_w[:, 1]) & (ball_w[:, 1] < 0.037)
+        ball_w[low, 1] = 0.037
         # At contact, if the picture ball is near the paddle, sit the ball on the face.
+        # Face centre of a 16 in paddle with a 5 in handle is about 0.27 m along the shaft.
+        face_along = 0.27
         if 0 <= contact < T and not np.isfinite(ball_w[contact, 0]):
-            face = Gw[contact] + Aw[contact] * 0.22 + Nw[contact] * 0.04
+            face = Gw[contact] + Aw[contact] * face_along + Nw[contact] * 0.04
             ball_w[contact] = face
     # Keep a tracked ball from sitting inside the paddle: push it to the nearer face.
     if 0 <= contact < T and np.isfinite(ball_w[contact, 0]):
-        face = Gw[contact] + Aw[contact] * 0.24
+        face = Gw[contact] + Aw[contact] * 0.27
         side = ball_w[contact] - face
-        if np.linalg.norm(side) < 0.12:
+        if np.linalg.norm(side) < 0.14:
             n = Nw[contact] / (np.linalg.norm(Nw[contact]) + 1e-9)
             # Prefer the side toward the filming camera (world z is away).
             if n[2] > 0:
@@ -176,7 +179,7 @@ def load_hit(folder, clip=None, src_fps=30.0):
     motion = prepare_motion(
         Vw[hitter], Kw[hitter],
         dict(Gw=Gw, Aw=Aw, Nw=Nw, measured=measured, hand=hand_w),
-        ball_w, contact, src_fps, slow=2.0,
+        ball_w, contact, src_fps, slow=slow,
     )
     two = bool(hit and "two-handed" in str(hit.get("wing") or ""))
     return dict(
@@ -197,18 +200,42 @@ def blender_coords(X):
     return out
 
 
+def _dist_to_segment(P, a, b):
+    a = np.asarray(a, float); b = np.asarray(b, float)
+    ab = b - a
+    l2 = float(np.dot(ab, ab)) + 1e-12
+    t = np.clip(((P - a) @ ab) / l2, 0.0, 1.0)
+    proj = a + t[:, None] * ab
+    return np.linalg.norm(P - proj, axis=1)
+
+
 def classify_clothes(V_world, K_world):
-    """Shirt / shorts / shoes / head from the posed mesh. World y is up."""
-    y = V_world[:, 1]
-    sh = 0.5 * (K_world[5, 1] + K_world[6, 1])
-    hip = 0.5 * (K_world[9, 1] + K_world[10, 1])
-    knee = 0.5 * (K_world[11, 1] + K_world[12, 1])
-    ank = 0.5 * (K_world[13, 1] + K_world[14, 1])
-    head_y = K_world[0, 1]
-    head = y > (sh + head_y) * 0.5
-    shirt = (y <= sh + 0.04) & (y >= hip - 0.02) & ~head
-    shorts = (y < hip + 0.02) & (y >= (hip + knee) * 0.5)
-    shoes = y <= ank + 0.06
+    """Shirt / shorts / shoes / head from bones and height. World y is up.
+
+    Height alone paints a hanging forearm as shorts. Bone distance keeps a
+    T-shirt on the torso and short sleeves, and shoes on the feet, including
+    on a crouched SAM 3D Body mesh.
+    """
+    V = np.asarray(V_world, np.float32)
+    K = np.asarray(K_world, np.float32)
+    y = V[:, 1]
+    sh = 0.5 * (K[5, 1] + K[6, 1])
+    hip = 0.5 * (K[9, 1] + K[10, 1])
+    knee = 0.5 * (K[11, 1] + K[12, 1])
+    ank = 0.5 * (K[13, 1] + K[14, 1])
+    head_y = K[0, 1]
+    head = (y > (sh + head_y) * 0.5) | (np.linalg.norm(V - K[0], axis=1) < 0.15)
+    hand = np.zeros(len(V), bool)
+    if len(K) > 62:
+        hand = (np.linalg.norm(V - K[41], axis=1) < 0.09) | (np.linalg.norm(V - K[62], axis=1) < 0.09)
+    torso = _dist_to_segment(V, 0.5 * (K[5] + K[6]), 0.5 * (K[9] + K[10]))
+    upper_r = _dist_to_segment(V, K[6], 0.55 * K[6] + 0.45 * K[8])
+    upper_l = _dist_to_segment(V, K[5], 0.55 * K[5] + 0.45 * K[7])
+    shirt = ((torso < 0.22) | (upper_r < 0.09) | (upper_l < 0.09)) & (y <= sh + 0.05) & (y >= hip - 0.03) & ~head & ~hand
+    shoes = (y <= ank + 0.07) & (
+        (np.linalg.norm(V - K[13], axis=1) < 0.17) | (np.linalg.norm(V - K[14], axis=1) < 0.17)
+    )
+    shorts = (y < hip + 0.03) & (y >= (hip + knee) * 0.5 - 0.02) & ~shoes & ~hand & ~shirt
     return dict(head=head, shirt=shirt, shorts=shorts, shoes=shoes)
 
 
@@ -244,17 +271,20 @@ def flatten_face(V, K):
     return V
 
 
-def inflate_clothes(V, faces, masks, amount=0.008):
-    """Push shirt and shorts out along the vertex normal so they read as garments."""
+def inflate_clothes(V, faces, masks, amount=0.012):
+    """Push shirt, shorts and shoes out along the vertex normal so they read as garments."""
     V = np.asarray(V, np.float32).copy()
     N = np.zeros_like(V)
-    tri = V[faces]
-    fn = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-    for k in range(3):
-        np.add.at(N, faces[:, k], fn)
+    # SAM faces may be triangles or quads.
+    faces = np.asarray(faces, np.int32)
+    if faces.ndim == 2 and faces.shape[1] >= 3:
+        tri = V[faces[:, :3]]
+        fn = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        for k in range(3):
+            np.add.at(N, faces[:, k], fn)
     lens = np.linalg.norm(N, axis=1, keepdims=True)
     N = N / np.maximum(lens, 1e-9)
-    wear = masks["shirt"] | masks["shorts"] | masks["shoes"]
-    V[wear] = V[wear] + N[wear] * amount
-    V[masks["shoes"]] = V[masks["shoes"]] + N[masks["shoes"]] * 0.004
+    V[masks["shirt"]] = V[masks["shirt"]] + N[masks["shirt"]] * amount
+    V[masks["shorts"]] = V[masks["shorts"]] + N[masks["shorts"]] * (amount * 0.85)
+    V[masks["shoes"]] = V[masks["shoes"]] + N[masks["shoes"]] * 0.008
     return V

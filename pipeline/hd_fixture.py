@@ -3,6 +3,9 @@
 The production reel reads shot.npz from the Modal GPU. This fixture is a stand-in
 mesh with the same arrays (vertices, faces, 70 keypoints) so the renderer, the
 smoother and the overlays can be checked without footage or weights.
+
+The mesh is a simple human: egg head, neck, tapered torso, short-sleeve shirt,
+shorts, calves and sneakers. It is still not a SAM 3D Body mesh.
 """
 from __future__ import annotations
 
@@ -40,8 +43,9 @@ def _uv_sphere(centre, radii, n=10):
     return V, np.asarray(F, np.int32)
 
 
-def _capsule(a, b, r, n=8):
+def _capsule(a, b, r, n=10, r2=None):
     a, b = np.asarray(a, float), np.asarray(b, float)
+    r2 = r if r2 is None else r2
     axis = b - a
     length = float(np.linalg.norm(axis)) + 1e-9
     z = axis / length
@@ -50,23 +54,23 @@ def _capsule(a, b, r, n=8):
     y = np.cross(z, x)
     V = []
     F = []
-    rings = 4
+    rings = 5
     for i in range(rings + 1):
         t = i / rings
         c = a + axis * t
+        rr = (1 - t) * r + t * r2
         for j in range(n):
             ang = 2 * np.pi * j / n
-            V.append(c + r * (np.cos(ang) * x + np.sin(ang) * y))
+            V.append(c + rr * (np.cos(ang) * x + np.sin(ang) * y))
     for i in range(rings):
         for j in range(n):
             p = i * n + j
             q = i * n + (j + 1) % n
             F.append([p, p + n, q + n])
             F.append([p, q + n, q])
-    # end caps
     base = len(V)
-    Va, Fa = _uv_sphere(a, [r, r, r], n=6)
-    Vb, Fb = _uv_sphere(b, [r, r, r], n=6)
+    Va, Fa = _uv_sphere(a, [r, r, r], n=7)
+    Vb, Fb = _uv_sphere(b, [r2, r2, r2], n=7)
     V = np.vstack([np.asarray(V), Va, Vb])
     F = np.vstack([np.asarray(F, np.int32), Fa + base, Fb + base + len(Va)])
     return V, F.astype(np.int32)
@@ -76,27 +80,25 @@ def rest_keypoints():
     """A standing figure, camera space: x right, y down, z away. Metres."""
     K = np.zeros((70, 3), np.float32)
     K[NOSE] = [0.00, -1.62, 3.90]
-    K[L_SHOULDER] = [0.20, -1.42, 4.00]
-    K[R_SHOULDER] = [-0.20, -1.42, 4.00]
-    K[L_ELBOW] = [0.28, -1.14, 4.02]
-    K[R_ELBOW] = [-0.28, -1.14, 4.02]
-    K[L_WRIST] = [0.30, -0.88, 4.04]
-    K[R_WRIST] = [-0.30, -0.88, 4.04]
-    K[L_HIP] = [0.11, -0.92, 4.00]
-    K[R_HIP] = [-0.11, -0.92, 4.00]
-    K[L_KNEE] = [0.12, -0.50, 4.02]
-    K[R_KNEE] = [-0.12, -0.50, 4.02]
-    K[L_ANKLE] = [0.12, -0.08, 4.04]
-    K[R_ANKLE] = [-0.12, -0.08, 4.04]
-    # Fill remaining points near the nearest named joint so nothing sits at the origin.
+    K[L_SHOULDER] = [0.19, -1.42, 4.00]
+    K[R_SHOULDER] = [-0.19, -1.42, 4.00]
+    K[L_ELBOW] = [0.27, -1.14, 4.02]
+    K[R_ELBOW] = [-0.27, -1.14, 4.02]
+    K[L_WRIST] = [0.29, -0.88, 4.04]
+    K[R_WRIST] = [-0.29, -0.88, 4.04]
+    K[L_HIP] = [0.10, -0.92, 4.00]
+    K[R_HIP] = [-0.10, -0.92, 4.00]
+    K[L_KNEE] = [0.11, -0.50, 4.02]
+    K[R_KNEE] = [-0.11, -0.50, 4.02]
+    K[L_ANKLE] = [0.11, -0.08, 4.04]
+    K[R_ANKLE] = [-0.11, -0.08, 4.04]
     for i in range(70):
         if np.allclose(K[i], 0):
             K[i] = K[NOSE] + [0.0, 0.02 * (i % 5), 0.0]
-    # Right-hand fingers around the wrist (shotlib HANDS['right']).
     for i, off in enumerate(range(25, 42)):
-        K[off] = K[R_WRIST] + [0.02 * ((i % 4) - 1.5), 0.03 + 0.01 * (i % 3), 0.02]
+        K[off] = K[R_WRIST] + [0.015 * ((i % 4) - 1.5), 0.025 + 0.008 * (i % 3), 0.015]
     for i, off in enumerate(range(46, 63)):
-        K[off] = K[L_WRIST] + [0.02 * ((i % 4) - 1.5), 0.03 + 0.01 * (i % 3), 0.02]
+        K[off] = K[L_WRIST] + [0.015 * ((i % 4) - 1.5), 0.025 + 0.008 * (i % 3), 0.015]
     return K
 
 
@@ -107,7 +109,6 @@ def pose_swing(t, T, two_handed=False):
     load = np.clip(phase / 0.35, 0, 1)
     swing = np.clip((phase - 0.35) / 0.30, 0, 1)
     finish = np.clip((phase - 0.65) / 0.35, 0, 1)
-    # Ready position: knees bent, paddle out in front of the right hip.
     bend = 0.12 + 0.06 * np.sin(np.pi * min(phase / 0.75, 1.0))
     K[L_KNEE] += [0.04, bend, -0.04]
     K[R_KNEE] += [-0.03, bend * 0.85, -0.02]
@@ -115,10 +116,8 @@ def pose_swing(t, T, two_handed=False):
     K[R_HIP, 1] += bend * 0.35
     K[L_ANKLE, 0] += 0.04
     K[R_ANKLE, 0] -= 0.03
-    # Right arm stays in front of the chest (smaller z), moving back then through.
-    # Camera space: x right, y down, z away. Front is smaller z.
-    back = np.array([-0.22, 0.04, 0.10]) * load * (1.0 - swing)     # paddle back, still in front
-    through = np.array([0.38, -0.06, -0.22]) * swing                 # out toward the ball
+    back = np.array([-0.22, 0.04, 0.10]) * load * (1.0 - swing)
+    through = np.array([0.38, -0.06, -0.22]) * swing
     follow = np.array([0.08, -0.10, 0.02]) * finish
     delta = back + through + follow
     base_el = np.array([-0.34, -1.18, 3.78], np.float32)
@@ -127,7 +126,6 @@ def pose_swing(t, T, two_handed=False):
     K[R_WRIST] = base_wr + delta
     for off in range(25, 42):
         K[off] = K[R_WRIST] + (rest_keypoints()[off] - rest_keypoints()[R_WRIST])
-    # Left arm ready in front of the left hip.
     K[L_ELBOW] = [0.30, -1.16, 3.82]
     K[L_WRIST] = [0.26, -0.98, 3.68]
     if two_handed:
@@ -138,15 +136,17 @@ def pose_swing(t, T, two_handed=False):
     else:
         for off in range(46, 63):
             K[off] = K[L_WRIST] + (rest_keypoints()[off] - rest_keypoints()[L_WRIST])
-    # Shoulder turn through the swing, chest still toward the camera.
     K[R_SHOULDER, 2] -= 0.05 * swing
     K[L_SHOULDER, 2] += 0.04 * swing
     K[NOSE, 2] = 3.88 - 0.02 * swing
+    # Slight hip turn with the swing.
+    K[R_HIP, 2] -= 0.02 * swing
+    K[L_HIP, 2] += 0.02 * swing
     return K.astype(np.float32)
 
 
 def mesh_from_keypoints(K):
-    """A closed-enough mannequin mesh driven by the keypoints. Pose is the keypoints' pose."""
+    """A human-shaped mannequin driven by the keypoints. Pose is the keypoints' pose."""
     parts_v, parts_f = [], []
 
     def add(V, F):
@@ -154,29 +154,48 @@ def mesh_from_keypoints(K):
         parts_v.append(V)
         parts_f.append(F + off)
 
-    head_c = K[NOSE] + [0.0, -0.08, 0.0]
-    add(*_uv_sphere(head_c, [0.11, 0.13, 0.11], n=12))
     chest = 0.5 * (K[L_SHOULDER] + K[R_SHOULDER])
     pelvis = 0.5 * (K[L_HIP] + K[R_HIP])
-    add(*_capsule(chest, pelvis, 0.15, n=12))
-    add(*_capsule(K[L_SHOULDER], K[R_SHOULDER], 0.07, n=8))
-    add(*_capsule(K[L_SHOULDER], K[L_ELBOW], 0.05, n=8))
-    add(*_capsule(K[L_ELBOW], K[L_WRIST], 0.042, n=8))
-    add(*_capsule(K[R_SHOULDER], K[R_ELBOW], 0.05, n=8))
-    add(*_capsule(K[R_ELBOW], K[R_WRIST], 0.042, n=8))
-    add(*_capsule(K[L_HIP], K[L_KNEE], 0.07, n=8))
-    add(*_capsule(K[L_KNEE], K[L_ANKLE], 0.055, n=8))
-    add(*_capsule(K[R_HIP], K[R_KNEE], 0.07, n=8))
-    add(*_capsule(K[R_KNEE], K[R_ANKLE], 0.055, n=8))
-    add(*_uv_sphere(K[L_WRIST], [0.045, 0.05, 0.04], n=7))
-    add(*_uv_sphere(K[R_WRIST], [0.045, 0.05, 0.04], n=7))
-    # Sneakers: flattened spheres at the ankles, sitting on the floor.
-    for ank in (K[L_ANKLE], K[R_ANKLE]):
-        foot = ank + [0.0, 0.03, -0.02]
-        add(*_uv_sphere(foot, [0.055, 0.038, 0.12], n=8))
-    # Shirt hem and shorts: a slightly wider band so the clothes read as garments.
-    add(*_capsule(chest + [0, 0.02, 0], pelvis + [0, -0.02, 0], 0.162, n=12))
-    add(*_capsule(pelvis + [0.0, 0.02, 0], pelvis + [0.0, 0.16, 0], 0.155, n=12))
+    neck = chest + [0.0, -0.08, -0.01]
+    head_c = K[NOSE] + [0.0, -0.07, -0.01]
+    # Egg head, slightly taller than wide, no face.
+    add(*_uv_sphere(head_c, [0.095, 0.118, 0.100], n=14))
+    add(*_capsule(neck, chest + [0.0, 0.02, 0.0], 0.045, n=10))
+    # Torso: chest wider than waist. y is down, so chest -> pelvis.
+    add(*_capsule(chest + [0.0, 0.03, 0.0], pelvis + [0.0, -0.02, 0.0], 0.145, n=14, r2=0.118))
+    # Shirt shell, a little larger, with a hem at the hip.
+    add(*_capsule(chest + [0.0, 0.01, 0.0], pelvis + [0.0, 0.04, 0.0], 0.158, n=14, r2=0.132))
+    add(*_capsule(K[L_SHOULDER], K[R_SHOULDER], 0.062, n=10))
+    # Shorts: pelvis to mid-thigh.
+    mid_l = 0.55 * K[L_HIP] + 0.45 * K[L_KNEE]
+    mid_r = 0.55 * K[R_HIP] + 0.45 * K[R_KNEE]
+    add(*_capsule(pelvis + [0.0, 0.01, 0.0], 0.5 * (mid_l + mid_r), 0.148, n=12, r2=0.130))
+    add(*_capsule(K[L_HIP], mid_l, 0.078, n=10, r2=0.068))
+    add(*_capsule(K[R_HIP], mid_r, 0.078, n=10, r2=0.068))
+    # Short sleeves.
+    sleeve_l = K[L_SHOULDER] + 0.45 * (K[L_ELBOW] - K[L_SHOULDER])
+    sleeve_r = K[R_SHOULDER] + 0.45 * (K[R_ELBOW] - K[R_SHOULDER])
+    add(*_capsule(K[L_SHOULDER], sleeve_l, 0.058, n=10, r2=0.050))
+    add(*_capsule(K[R_SHOULDER], sleeve_r, 0.058, n=10, r2=0.050))
+    # Bare upper/forearm.
+    add(*_capsule(sleeve_l, K[L_ELBOW], 0.042, n=9, r2=0.038))
+    add(*_capsule(K[L_ELBOW], K[L_WRIST], 0.036, n=9, r2=0.030))
+    add(*_capsule(sleeve_r, K[R_ELBOW], 0.042, n=9, r2=0.038))
+    add(*_capsule(K[R_ELBOW], K[R_WRIST], 0.036, n=9, r2=0.030))
+    # Bare thighs below the shorts, then calves.
+    add(*_capsule(mid_l, K[L_KNEE], 0.062, n=9, r2=0.052))
+    add(*_capsule(K[L_KNEE], K[L_ANKLE], 0.048, n=9, r2=0.038))
+    add(*_capsule(mid_r, K[R_KNEE], 0.062, n=9, r2=0.052))
+    add(*_capsule(K[R_KNEE], K[R_ANKLE], 0.048, n=9, r2=0.038))
+    # Hands.
+    add(*_uv_sphere(K[L_WRIST] + [0.0, 0.03, -0.01], [0.038, 0.048, 0.028], n=8))
+    add(*_uv_sphere(K[R_WRIST] + [0.0, 0.03, -0.01], [0.038, 0.048, 0.028], n=8))
+    # Sneakers: elongated, sitting on the floor, with a thicker sole.
+    for ank, sign in ((K[L_ANKLE], 1.0), (K[R_ANKLE], -1.0)):
+        foot = ank + [0.01 * sign, 0.035, -0.04]
+        add(*_uv_sphere(foot, [0.048, 0.032, 0.115], n=9))
+        sole = foot + [0.0, 0.022, 0.0]
+        add(*_uv_sphere(sole, [0.050, 0.014, 0.118], n=8))
     V = np.vstack(parts_v).astype(np.float32)
     F = np.vstack(parts_f).astype(np.int32)
     return V, F
@@ -191,7 +210,6 @@ def clothing_masks(V, K):
     ank_y = 0.5 * (K[L_ANKLE, 1] + K[R_ANKLE, 1])
     head = y < sh_y - 0.08
     shirt = (y >= sh_y - 0.08) & (y < hip_y + 0.04)
-    # Arms: keep sleeves as shirt if close to a shoulder-elbow-wrist chain.
     shorts = (y >= hip_y + 0.02) & (y < knee_y - 0.02)
     shoes = y >= ank_y - 0.02
     return dict(head=head, shirt=shirt, shorts=shorts, shoes=shoes)
@@ -210,30 +228,30 @@ def build_clip(T=33, two_handed=False, fps=30.0):
     K = np.stack(keys)
     V = np.stack(verts)
     contact = int(round(0.55 * (T - 1)))
-    # Paddle: grip at the right-hand fingers, shaft along the hand-to-ahead direction.
-    G = K[:, 25:41].mean(1)
+    G = K[:, R_WRIST].copy()
     tip_dir = np.zeros_like(G)
     for i in range(T):
-        d = K[i, R_WRIST] - K[i, R_ELBOW]
+        # Keep the shaft across the body and toward the camera so the 16 in
+        # length reads in the sample stills. A real hit uses the fitted axis.
+        phase = i / max(T - 1, 1)
+        swing = np.clip((phase - 0.35) / 0.30, 0, 1)
+        # Shaft mostly up, a little toward the camera, so the 16 in length reads.
+        d = np.array([-0.12 - 0.20 * swing, -0.88, -0.28 + 0.10 * swing], np.float32)
         d = d / (np.linalg.norm(d) + 1e-9)
         tip_dir[i] = d
     A = tip_dir
     N = np.zeros_like(A)
-    N[:, 0] = 0.15
-    N[:, 1] = -0.2
-    N[:, 2] = 1.0
-    # Orthonormalise
     for i in range(T):
         a = A[i] / (np.linalg.norm(A[i]) + 1e-9)
-        n = N[i] - a * np.dot(N[i], a)
+        # Face toward the camera (camera looks +z, so toward camera is -z).
+        n = np.array([0.05, -0.10, -1.0], np.float32)
+        n = n - a * np.dot(n, a)
         n = n / (np.linalg.norm(n) + 1e-9)
         A[i], N[i] = a, n
     measured = np.ones(T, bool)
-    # Ball: approaches, meets the paddle at contact, leaves.
     ball = np.full((T, 2), np.nan, np.float32)
     f, W, H = 900.0, 1280, 720
     for i in range(T):
-        # Picture position of a ball travelling toward the paddle.
         u = 0.62 - 0.18 * (i / max(T - 1, 1))
         v = 0.58 + 0.04 * np.sin(i / 4)
         if i >= contact:
@@ -251,7 +269,6 @@ def write_shot_npz(folder, clip, cam_t=None):
     T = len(clip["V"])
     P = 1
     cam = np.zeros((P, T, 3), np.float32) if cam_t is None else cam_t
-    # Store vertices in camera space without cam_t; loader adds cam_t.
     np.savez_compressed(
         os.path.join(folder, "shot.npz"),
         faces=clip["faces"],

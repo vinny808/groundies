@@ -40,13 +40,17 @@ web_image = (modal.Image.debian_slim(python_version="3.11").apt_install("ffmpeg"
 # Headless Blender for the HD content reel. Separate from the SAM image: that image is a frozen id.
 hd_image = (modal.Image.debian_slim(python_version="3.11")
             .apt_install("ffmpeg", "wget", "xz-utils", "libgl1", "libxrender1", "libxi6", "libxkbcommon0",
-                         "libsm6", "libxfixes3", "libxxf86vm1", "libegl1", "libx11-6")
+                         "libsm6", "libxfixes3", "libxxf86vm1", "libegl1", "libx11-6",
+                         "libglvnd0", "libopengl0", "libgles2", "libglib2.0-0")
             .run_commands(
                 "wget -q https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz -O /tmp/b.tar.xz",
                 "tar -xf /tmp/b.tar.xz -C /opt",
                 "ln -s /opt/blender-4.2.3-linux-x64/blender /usr/local/bin/blender",
             )
-            .pip_install("fastapi[standard]==0.115.6", "numpy>=1.26,<3", "opencv-python-headless", "pillow"))
+            .pip_install("fastapi[standard]==0.115.6", "numpy>=1.26,<3", "opencv-python-headless", "pillow")
+            .env({"NVIDIA_DRIVER_CAPABILITIES": "compute,utility,graphics",
+                  "NVIDIA_VISIBLE_DEVICES": "all",
+                  "GROUNDIES_HD_GPU": "1"}))
 models = modal.Volume.from_name("groundies-models")
 data = modal.Volume.from_name("groundies-data")
 access = modal.Secret.from_name("groundies-access" + SUF)
@@ -70,8 +74,9 @@ WEB_CPU = 4                   # the web machine's reserved cores (was 8): SIDE_B
 WEB_STAYS_S = 300             # seconds the web machine stays up after its last request (was 900)
 # GPU types asked for, in order of preference. GROUNDIES_GPU (set when deploying, e.g. "L4") pins one, to time it against another.
 GPU_TYPES = [g for g in os.environ.get("GROUNDIES_GPU", "").split(",") if g] or ["A10G", "L4", "L40S"]
-# HD reel: L4 is the cheap card that still runs Eevee well; T4 is the fallback. Not measured on Modal yet.
-HD_GPU_TYPES = [g for g in os.environ.get("GROUNDIES_HD_GPU", "").split(",") if g] or ["L4", "T4"]
+# HD reel: Cycles OptiX/CUDA on L4. T4 can run Cycles CUDA; Eevee on T4 is not relied on
+# because Modal GPU containers often lack an EGL graphics context. Not measured on Modal yet.
+HD_GPU_TYPES = [g for g in os.environ.get("GROUNDIES_HD_GPU_TYPE", "").split(",") if g] or ["L4", "T4"]
 HD_HITS_MAX = 4               # content reels per job, to keep the extra GPU bill bounded
 FRAMES_PER_GPU = 300          # frames of work (about a GPU-second each) before another GPU is worth starting: see _extra_gpus
 EXTRA_GPUS = 5                # whole-video mode: hits are analysed on this many more GPUs at once, on top of the first
@@ -525,7 +530,7 @@ def _result_counts(d, p):
 # 15 minutes after the last request was about 13 cents a job for nothing; 4 cores are reserved now (it can still use
 # more when the machine has them, billed as used) and it stays 5 minutes. A CPU stage keeps the machine up itself
 # (_background calls /api/check every 25 seconds), so the wait after the last request is not what lets it finish.
-@app.function(image=web_image, volumes={"/data": data}, secrets=[access, stage], timeout=1800, cpu=WEB_CPU, memory=16384,
+@app.function(image=web_image, volumes={"/data": data}, secrets=[access, stage], timeout=3600, cpu=WEB_CPU, memory=16384,
               max_containers=2, scaledown_window=WEB_STAYS_S, restrict_modal_access=True)
 @modal.concurrent(max_inputs=20)
 @modal.asgi_app()
@@ -832,6 +837,20 @@ def web():
             raise HTTPException(404, "Not ready")
         return FileResponse(p, media_type="video/mp4", filename="groundies-breakdown.mp4")
 
+    def _hd_ready(job):
+        d = f"{JOBS}/{job}"
+        if os.path.exists(f"{d}/shot.npz"):
+            return True
+        plan = f"{d}/plan.json"
+        if os.path.exists(plan):
+            try:
+                for w in json.load(open(plan)).get("windows", []):
+                    if os.path.exists(f"{d}/{w['dir']}/shot.npz"):
+                        return True
+            except Exception:
+                return False
+        return False
+
     @api.post("/api/hd/{job}")
     def start_hd(job: str, x_access_code: str = Header(None)):
         """Ask the HD GPU to draw content reels for a finished job. Does nothing to the analysis."""
@@ -839,8 +858,70 @@ def web():
         hd = _hd_url()
         if not hd:
             raise HTTPException(503, "HD render is not configured")
-        _call(f"{hd}/render/{job}", timeout=30)
+        if not _hd_ready(job):
+            raise HTTPException(409, "HD reel needs a finished job with shot.npz")
+        st = _read_status(job)
+        if st.get("state") not in (None, "done"):
+            raise HTTPException(409, "Wait until the breakdown has finished")
+        status_path = f"{JOBS}/{job}/hd_status.json"
+        try:
+            cur = json.load(open(status_path))
+            if cur.get("state") == "running" and time.time() - float(cur.get("started", 0)) < 3500:
+                return {"state": "hd_running"}
+        except Exception:
+            pass
+        json.dump(dict(state="running", started=time.time()), open(status_path, "w"))
+        data.commit()
+
+        def work():
+            # The HD function stays busy for the whole render. A 30 s timeout here used to
+            # drop the request while Blender was still drawing.
+            result = _call(f"{hd}/render/{job}", timeout=3500)
+            try:
+                data.reload()
+                if result and result.get("state") == "ok":
+                    json.dump(dict(state="ok", finished=time.time(), **{k: result.get(k) for k in ("hits", "seconds")}),
+                              open(status_path, "w"))
+                else:
+                    json.dump(dict(state="error", finished=time.time(), detail=result), open(status_path, "w"))
+                data.commit()
+            except Exception:
+                pass
+
+        import threading
+        threading.Thread(target=work, daemon=False).start()
         return {"state": "hd_running"}
+
+    @api.get("/api/hd/{job}/status")
+    def hd_status(job: str, x_access_code: str = Header(None)):
+        need(job, x_access_code)
+        p = f"{JOBS}/{job}/hd_status.json"
+        video = os.path.exists(f"{JOBS}/{job}/hd.mp4")
+        timing = None
+        tp = f"{JOBS}/{job}/hd_timing.json"
+        if os.path.exists(tp):
+            try:
+                timing = json.load(open(tp))
+            except Exception:
+                timing = None
+        if os.path.exists(p):
+            try:
+                st = json.load(open(p))
+            except Exception:
+                st = {"state": "unknown"}
+        else:
+            st = {"state": "ready" if video else "idle"}
+        st["video"] = video
+        st["timing"] = timing
+        return st
+
+    @api.get("/api/hd/{job}/timing")
+    def hd_timing(job: str, x_access_code: str = Header(None)):
+        need(job, x_access_code)
+        p = f"{JOBS}/{job}/hd_timing.json"
+        if not os.path.exists(p):
+            raise HTTPException(404, "Not ready")
+        return json.load(open(p))
 
     @api.get("/api/hd/{job}")
     def hd_video(job: str, x_access_code: str = Header(None)):
@@ -1079,7 +1160,7 @@ def worker():
 
 
 @app.function(image=hd_image, gpu=HD_GPU_TYPES, cpu=4, memory=8192,
-              volumes={"/data": data}, secrets=[access, stage], timeout=2400,
+              volumes={"/data": data}, secrets=[access, stage], timeout=3600,
               max_containers=1, scaledown_window=60, restrict_modal_access=True)
 @modal.asgi_app()
 def hd():
@@ -1112,23 +1193,35 @@ def hd():
         folders = folders[:HD_HITS_MAX]
         parts = []
         timing = []
+        errors = []
         t0 = time.time()
+        gpu_name = ""
+        try:
+            gpu_name = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                text=True, timeout=8).strip()
+        except Exception:
+            gpu_name = ""
+        json.dump(dict(state="running", started=t0, gpu=gpu_name),
+                  open(os.path.join(d, "hd_status.json"), "w"))
         for i, wd in enumerate(folders):
             out = os.path.join(wd, "hd.mp4")
-            if not os.path.exists(out):
-                r = subprocess.run([sys.executable, os.path.join(CODE_DIR, "hd_render.py"), wd, os.path.join(wd, "clip.mp4"), out],
-                                   capture_output=True, text=True, env=env, cwd="/tmp")
-                if r.returncode != 0:
-                    open(os.path.join(wd, "hd_error.txt"), "w").write(((r.stderr or "") + (r.stdout or ""))[-2000:])
-                    continue
+            # Always redraw: a previous failed or old-look reel must not stick.
             if os.path.exists(out):
-                parts.append(out)
-                tp = os.path.join(wd, "hd_timing.json")
-                if os.path.exists(tp):
-                    timing.append(json.load(open(tp)))
+                os.remove(out)
+            r = subprocess.run([sys.executable, os.path.join(CODE_DIR, "hd_render.py"), wd, os.path.join(wd, "clip.mp4"), out],
+                               capture_output=True, text=True, env=env, cwd="/tmp")
+            if r.returncode != 0 or not os.path.exists(out):
+                err = ((r.stderr or "") + (r.stdout or ""))[-2000:]
+                open(os.path.join(wd, "hd_error.txt"), "w").write(err)
+                errors.append(dict(folder=os.path.basename(wd), error=err[-400:]))
+                continue
+            parts.append(out)
+            tp = os.path.join(wd, "hd_timing.json")
+            if os.path.exists(tp):
+                timing.append(json.load(open(tp)))
         if len(parts) == 1:
-            os.replace(parts[0], os.path.join(d, "hd.mp4")) if parts[0] != os.path.join(d, "hd.mp4") else None
-            if not os.path.exists(os.path.join(d, "hd.mp4")) and os.path.exists(parts[0]):
+            if parts[0] != os.path.join(d, "hd.mp4"):
                 import shutil
                 shutil.copy(parts[0], os.path.join(d, "hd.mp4"))
         elif len(parts) > 1:
@@ -1136,15 +1229,18 @@ def hd():
             open(lst, "w").write("".join(f"file '{p}'\n" for p in parts))
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst,
                             "-c", "copy", os.path.join(d, "hd.mp4")], check=False)
-        # Two hits: also a side-by-side compare reel.
-        if len(folders) >= 2:
-            subprocess.run([sys.executable, os.path.join(CODE_DIR, "hd_render.py"), "--compare",
-                            folders[0], folders[1], os.path.join(d, "hd_compare.mp4")],
-                           capture_output=True, text=True, env=env, cwd="/tmp")
-        json.dump(dict(seconds=round(time.time() - t0, 1), hits=len(parts), per_hit=timing,
-                       gpu=os.environ.get("GROUNDIES_HD_GPU", "")),
-                  open(os.path.join(d, "hd_timing.json"), "w"), indent=1)
+        # Compare is extra GPU time; skip it on the default job path so a hit stays a few minutes.
+        seconds = round(time.time() - t0, 1)
+        devices = [t.get("device") for t in timing]
+        engines = [t.get("engine") for t in timing]
+        payload = dict(seconds=seconds, hits=len(parts), per_hit=timing, gpu=gpu_name,
+                       devices=devices, engines=engines, errors=errors,
+                       t4_note="T4 can run Cycles CUDA. Eevee on T4 is not relied on: Modal GPU containers often lack EGL graphics.")
+        json.dump(payload, open(os.path.join(d, "hd_timing.json"), "w"), indent=1)
+        state = "ok" if parts else "error"
+        json.dump(dict(state=state, finished=time.time(), hits=len(parts), seconds=seconds, gpu=gpu_name),
+                  open(os.path.join(d, "hd_status.json"), "w"))
         data.commit()
-        return {"state": "ok", "hits": len(parts), "seconds": round(time.time() - t0, 1)}
+        return {"state": state, "hits": len(parts), "seconds": seconds, "gpu": gpu_name}
 
     return api
