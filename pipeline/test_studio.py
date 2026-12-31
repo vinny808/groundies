@@ -36,6 +36,18 @@ class Paddle(unittest.TestCase):
         self.assertTrue(np.allclose(P[4][0] - P[2][0], [0.2, 0, 0], atol=1e-4))      # it moved exactly as the hand did
         self.assertTrue(np.allclose(P[4][1], [0, 1, 0], atol=1e-4))
 
+    def test_the_handle_is_put_in_the_hand(self):
+        c = self.V[2][:30].mean(0); off = c + [0.05, 0.02, 0.0]               # the fit hung it 5 cm off the hand
+        P, _ = studio.paddle_poses(dict(paddle_pose=[None, None, [[float(v) for v in off], [0, 1, 0], [0, 0, 1]], None, None]), self.V, self.joint)
+        for i in range(5):
+            mid = P[i][0] + P[i][1] * studio.HANDLE_MID
+            self.assertTrue(np.allclose(mid, self.V[i][:30].mean(0), atol=1e-4))
+
+    def test_a_paddle_far_from_both_hands_is_left_where_the_fit_put_it(self):
+        far = self.V[2][:30].mean(0) + [0.4, 0.0, 0.0]
+        P, _ = studio.paddle_poses(dict(paddle_pose=[None, None, [[float(v) for v in far], [0, 1, 0], [0, 0, 1]], None, None]), self.V, self.joint)
+        self.assertTrue(np.allclose(P[2][0], far, atol=1e-4))
+
     def test_no_fitted_frame_means_no_paddle(self):
         P, carried = studio.paddle_poses(dict(paddle_pose=[None] * 5), self.V, self.joint)
         self.assertIsNone(P)
@@ -62,7 +74,7 @@ class Paddle(unittest.TestCase):
         P, carried = studio.paddle_poses(dict(paddle_pose=pose), V, self.joint); self.assertEqual(carried, [])
         S, Ps = studio.smooth_time(V, 4), studio.smooth_time(P, 4)
         self.assertGreater(np.linalg.norm(S[:, :30].mean(1) - V[:, :30].mean(1), axis=1).max(), 0.01)      # the hand did move
-        self.assertLess(np.linalg.norm(Ps[:, 0] - S[:, :30].mean(1), axis=1).max(), 1e-4)                 # and the grip went with it
+        self.assertLess(np.linalg.norm(Ps[:, 0] + Ps[:, 1] * studio.HANDLE_MID - S[:, :30].mean(1), axis=1).max(), 8e-3)   # (the made-up left hand sits 5 mm from the right, and either may be the nearer)                 # and the grip went with it
         self.assertTrue(np.allclose(Ps[4], P[4]))                                                         # contact itself untouched
 
 
