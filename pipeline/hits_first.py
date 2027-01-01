@@ -19,6 +19,13 @@ AFTER_MAX = 60     # frames kept after it: follow-through and the start of the b
 SHORT_CLIP = 12 * 30     # frames: a clip this short is analysed whole when no hit is confirmed
 
 
+
+def redrawable(d, summary):
+    """True when a finished whole-video job has no video although the GPU step saved a followed player for it."""
+    import glob, os
+    return bool(summary.get("mode") == "hits" and summary.get("no_video") and glob.glob(f"{d}/w[0-9][0-9]/shot.npz")
+                and os.path.exists(f"{d}/plan.json"))
+
 def fallback_window(T, events, ball=None):
     """One window covering the biggest remaining swing when no hit was confirmed."""
     T = int(T)
@@ -472,7 +479,8 @@ def flights(job, video, fps_real=None):
         fr_ = [f for f in range(gf + 2, f1 + (1 if to_bounce else -1)) if np.isfinite(ball[f, 0])]
         if len(fr_) < 12:
             segs.append(None); continue
-        gb = SH.to_court(Hm, toref(ball[f1], f1)) * SP.FT if to_bounce else None
+        bq = BT.at(ball, f1) if to_bounce else None
+        gb = SH.to_court(Hm, toref(bq, f1)) * SP.FT if bq is not None else None
         segs.append((gf, e, w, K2, fr_, np.array([toref(ball[f], f) for f in fr_]), gb))
     if fps_real:                                   # normal-speed video: the frame rate is known
         dt = 1.0 / fps_real

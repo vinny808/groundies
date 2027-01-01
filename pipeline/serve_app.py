@@ -389,19 +389,30 @@ def _join_studies(d, parts, name="study"):
     return os.path.exists(out)
 
 
+def _clip_reads(path):
+    """True when a trimmed clip opens and holds at least 20 frames."""
+    import cv2
+    cap = cv2.VideoCapture(path); n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)); ok, _ = cap.read(); cap.release()
+    return bool(ok and n >= 20)
+
+
 def _prepare_clip(d, prm):
     """Trim the upload to the chosen stretch at 30 frames a second. Returns (width, height, frames)."""
     import subprocess, cv2
     vf = "fps=30,scale='if(gt(iw,2400),2400,iw)':-2"
     import time
-    for attempt in range(3):                                    # the upload may still be arriving from the other container
+    # An earlier try at this step may already have trimmed the clip and removed the upload before it was cut short.
+    # Then the clip is the video to use; looking for the upload again would only report a readable video as unreadable.
+    have = not os.path.exists(f"{d}/{prm['input']}") and os.path.exists(f"{d}/clip.mp4") and _clip_reads(f"{d}/clip.mp4")
+    r = None
+    for attempt in range(0 if have else 3):                     # the upload may still be arriving from the other container
         r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(prm["start"]), "-i", f"{d}/{prm['input']}",
                             "-t", str(prm["seconds"]), "-an", "-vf", vf, "-c:v", "libx264", "-preset", "veryfast",
                             "-crf", "15", "-pix_fmt", "yuv420p", f"{d}/clip.mp4"], capture_output=True, text=True)
         if r.returncode == 0 and os.path.exists(f"{d}/clip.mp4"):
             break
         time.sleep(4)
-    if r.returncode != 0 or not os.path.exists(f"{d}/clip.mp4"):
+    if not have and (r.returncode != 0 or not os.path.exists(f"{d}/clip.mp4")):
         open(f"{d}/error.txt", "a").write("ffmpeg: " + (r.stderr or "")[-2000:] + "\n")
         raise RuntimeError("Could not read that video file")
     cap = cv2.VideoCapture(f"{d}/clip.mp4")
@@ -674,8 +685,12 @@ def web():
                 wd = f"{d}/{w['dir']}"
                 if not os.path.exists(f"{wd}/breakdown.mp4"):
                     scratch = f"/tmp/draw_{job}_{w['dir']}"    # the renderer's scratch files, kept apart from the other renders
-                    subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]),
-                                   capture_output=True, text=True, env=dict(env, GROUNDIES_TMP=scratch), cwd="/tmp")
+                    rr = subprocess.run([sys.executable, f"{CODE_DIR}/render.py", wd, f"{wd}/clip.mp4", f"{wd}/breakdown.mp4"] + ([] if prm["slowmo"] else ["30"]),
+                                        capture_output=True, text=True, env=dict(env, GROUNDIES_TMP=scratch), cwd="/tmp")
+                    if not os.path.exists(f"{wd}/breakdown.mp4"):   # the drawing failed: keep why, so the result can say so and it can be mended
+                        open(f"{wd}/render_error.txt", "w").write(((rr.stderr or "") + (rr.stdout or ""))[-3000:])
+                    elif os.path.exists(f"{wd}/render_error.txt"):
+                        os.remove(f"{wd}/render_error.txt")
                     if os.path.exists(f"{scratch}/game_scene.npz") and not os.path.exists(f"{wd}/study.mp4"):
                         # The same hit again as a 3D study from ten camera views, from what the renderer just worked out.
                         # An extra: whatever goes wrong here (too slow, no hit in the scene, a crash) must not cost the
@@ -724,10 +739,21 @@ def web():
             _write_status(job, state="done", step="Done", pct=100, finished=time.time(),
                           summary=dict(mode="hits", frames=p["video_frames"],
                                        gpu_frames=p["gpu_frames"] + p.get("scout_frames", 0), gpu_seconds=st.get("gpu_seconds"), no_video=not has_video, study=has_study, steps=has_steps, scenes=len(scenes),
+                                       draw_failed=sum(1 for w in hit_wins if not os.path.exists(f"{d}/{w['dir']}/breakdown.mp4")),
                                        **_result_counts(d, p)))
             return "done"
         _background(job, work, (f"{_urls()[0]}/api/check",), 7200)
         return {"state": "finishing"}
+
+    @api.post("/api/redraw/{job}")
+    def redraw(job: str, x_access_code: str = Header(None)):
+        """Draw a finished job again from what the GPU step saved, when its drawing failed. Uses no GPU time."""
+        need(job, x_access_code)
+        st = _read_status(job)
+        if st.get("state") == "done" and __import__("hits_first").redrawable(f"{JOBS}/{job}", st.get("summary") or {}):
+            _write_status(job, state="gpu_done", step="Drawing again", pct=76)
+            return finish(job, x_access_code)
+        return {"state": st.get("state")}
 
     @api.get("/api/jobs")
     def jobs(x_access_code: str = Header(None)):

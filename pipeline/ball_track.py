@@ -191,3 +191,19 @@ def events(ball,C,masks,s,mscale=2.0):
         kind='hit' if best[0]<26*s else ('bounce' if a[1]>0.5*s and b[1]<a[1]-1.5*s else 'unknown')
         ev.append(dict(frame=int(k),kind=kind,player=int(best[1]) if kind=='hit' else -1,paddle_gap_px=round(float(best[0]),1),v_before=[round(float(v),1) for v in a],v_after=[round(float(v),1) for v in b],change=round(float(dv[k]),1),in_gap=bool(k in gaps)))
     ev.sort(key=lambda e:e['frame']); return ev,S
+
+
+def at(ball, f, reach=20):
+    """Where the ball was at frame f. A bounce or a hit can be placed inside a short stretch where the ball was not
+    seen, so the place is read off the straight line between the sightings either side (or the nearest one)."""
+    ball = np.asarray(ball, float); T = len(ball); f = int(f)
+    if 0 <= f < T and np.isfinite(ball[f]).all():
+        return ball[f].copy()
+    a = next((q for q in range(min(f, T) - 1, max(-1, f - reach - 1), -1) if np.isfinite(ball[q]).all()), None)
+    b = next((q for q in range(max(f, -1) + 1, min(T, f + reach + 1)) if np.isfinite(ball[q]).all()), None)
+    if a is not None and b is not None:
+        return ball[a] + (ball[b] - ball[a]) * (f - a) / (b - a)
+    if a is not None or b is not None:
+        return ball[a if a is not None else b].copy()
+    return None
+

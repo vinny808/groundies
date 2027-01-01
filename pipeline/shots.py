@@ -74,7 +74,8 @@ def analyse(D,clip,ref,fps=None):
         f=e['frame']
         if e['kind']=='bounce':
             d=dict(frame=int(f),t=round(f/30,2),event='bounce')
-            if has: c=to_court(Hm,toref(ball[f],f)); d.update(from_net_ft=round(float(c[0]),1),from_far_sideline_ft=round(float(c[1]),1),in_court=bool(0<=c[0]<=22 and 0<=c[1]<=20),zone='kitchen' if c[0]<7 else 'service court')
+            bq=track.at(ball,f)
+            if has and bq is not None: c=to_court(Hm,toref(bq,f)); d.update(from_net_ft=round(float(c[0]),1),from_far_sideline_ft=round(float(c[1]),1),in_court=bool(0<=c[0]<=22 and 0<=c[1]<=20),zone='kitchen' if c[0]<7 else 'service court')
             out.append(d)
         if e['kind']=='hit':
             p=e['player']; k2=K2[p,f]; k3=K3[p,f]; b=ball[f]; nose=k2[0]; ank=(k2[13]+k2[14])/2; hgt=abs(ank[1]-nose[1])
@@ -125,7 +126,7 @@ def add_flight(D,out,Hm,ball,C,ref,fps_real=None):
         nxt=[q for q in out if q['frame']>o['frame']]; end=nxt[0] if nxt else None; f1=end['frame'] if end else T-1
         fr=[f for f in range(o['frame']+2,f1+(1 if end and end['event']=='bounce' else -1)) if np.isfinite(ball[f,0])]
         if len(fr)<12: segs.append(None); continue
-        gb=to_court(Hm,toref(ball[f1],f1))*SP.FT if end and end['event']=='bounce' else None; segs.append((o,fr,np.array([toref(ball[f],f) for f in fr]),gb))
+        bq=track.at(ball,f1) if end and end['event']=='bounce' else None; gb=to_court(Hm,toref(bq,f1))*SP.FT if bq is not None else None; segs.append((o,fr,np.array([toref(ball[f],f) for f in fr]),gb))
     # real seconds per frame: from the file if known, else from gravity on flights that end in a bounce
     dts=[]
     if fps_real: dt=1.0/fps_real

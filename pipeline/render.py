@@ -106,7 +106,7 @@ def prep():
             lab=('overhead '+kind) if over else (side+' '+kind)
             shots.append(dict(time_s=round(k/30,2),player=NAMES[p],hand=dom,label=lab,side=side,overhead=over,launch_angle_in_picture_deg=round(ang),ball_speed_body_heights_per_frame=round(spd,3),face_deg=round(float(pad[p]['pitch'][k])),paddle_side_offset_m=round(off,2)))
         else: shots.append(dict(time_s=round(k/30,2),player=NAMES[p],label=lab))
-    bn=[dict(time_s=round(b_['frame']/30,2),picture_xy=[round(float(v)) for v in ball[b_['frame']]]) for b_ in evs if b_['kind']=='bounce']
+    bn=[dict(time_s=round(b_['frame']/30,2),picture_xy=None if q_ is None else [round(float(v)) for v in q_]) for b_,q_ in ((b_,BT.at(ball,b_['frame'])) for b_ in evs if b_['kind']=='bounce')]
     json.dump(dict(shots=shots,bounces=bn,ball_frames=int(np.isfinite(ball[:,0]).sum()),frames=int(T)),open(f'{D}/shots_from_picture.json','w'),indent=1); print(json.dumps(shots)); print('bounces',json.dumps(bn))
     cs={}
     if os.path.exists(f'{D}/shots.json'):

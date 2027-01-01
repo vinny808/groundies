@@ -97,6 +97,40 @@ class OwnerClip(unittest.TestCase):
         self.assertGreater(float(np.median(seen[:, 0])), 900, seen[:5])
 
 
+class BallAtAGap(unittest.TestCase):
+    """A bounce can be placed inside a stretch where the ball was not seen. Reading its place must not fail."""
+    def test_seen_frame_is_returned_as_is(self):
+        import ball_track as BT
+        b = np.array([[1.0, 2.0], [3.0, 4.0]]); self.assertEqual(BT.at(b, 1).tolist(), [3.0, 4.0])
+
+    def test_gap_is_read_off_the_line_between_sightings(self):
+        import ball_track as BT
+        b = np.full((9, 2), np.nan); b[2] = [10, 100]; b[6] = [30, 60]
+        self.assertEqual(BT.at(b, 4).tolist(), [20.0, 80.0])
+
+    def test_one_sided_gap_uses_the_nearest_sighting_and_none_when_far(self):
+        import ball_track as BT
+        b = np.full((60, 2), np.nan); b[3] = [5, 6]
+        self.assertEqual(BT.at(b, 8).tolist(), [5.0, 6.0]); self.assertIsNone(BT.at(b, 50)); self.assertIsNone(BT.at(b, 99))
+
+    def test_the_drawing_step_no_longer_indexes_the_ball_at_a_bounce(self):
+        import os
+        here = os.path.dirname(os.path.abspath(__file__))
+        for name in ("render.py", "shots.py", "hits_first.py"):
+            src = open(os.path.join(here, name)).read()
+            self.assertNotIn("ball[b_['frame']]", src); self.assertNotIn("toref(ball[f1]", src); self.assertNotIn("toref(ball[f],f)); d.update", src)
+
+
+class DrawAgain(unittest.TestCase):
+    def test_only_a_finished_whole_video_job_with_saved_players_and_no_video(self):
+        import os, tempfile; SA = HF
+        with tempfile.TemporaryDirectory() as d:
+            self.assertFalse(SA.redrawable(d, dict(mode="hits", no_video=True)))
+            os.makedirs(d + "/w00"); open(d + "/w00/shot.npz", "w").close(); open(d + "/plan.json", "w").close()
+            self.assertTrue(SA.redrawable(d, dict(mode="hits", no_video=True)))
+            self.assertFalse(SA.redrawable(d, dict(mode="hits", no_video=False))); self.assertFalse(SA.redrawable(d, dict(mode="clip", no_video=True)))
+
+
 if __name__ == "__main__":
     unittest.main()
 
