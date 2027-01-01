@@ -344,7 +344,10 @@ def scout_tracks(job, p):
 
 
 VIEW_BREAK = 12     # frames: the player unseen for longer than this has left the picture
-CLIP_MIN = 24       # frames: a clip is not trimmed below this
+VIEW_EDGE = 6       # frames: a swing this close to the end of a stretch of view belongs to it
+CLIP_MIN = 24       # frames: a clip trimmed below this is widened within the time the player was in view
+CLIP_WANT = 40      # frames: to this length, if they were in view that long
+CLIP_LEAST = 14     # frames: under this there is too little to analyse, and the clip is left as it was
 
 
 def view_runs(known):
@@ -360,7 +363,7 @@ def by_view(known, swings):
     """Swings grouped by the stretch of view they fall in, in order. A swing in no stretch is a group of its own."""
     runs = view_runs(known); groups = []; last = None
     for s in sorted(swings):
-        r = next((k for k, (a, b) in enumerate(runs) if a <= s <= b), None)
+        r = next((k for k, (a, b) in enumerate(runs) if a - VIEW_EDGE <= s <= b + VIEW_EDGE), None)
         if r is not None and r == last:
             groups[-1].append(s)
         else:
@@ -371,15 +374,18 @@ def by_view(known, swings):
 
 def in_view(known, f0, f1, swings):
     """Trim a clip [f0, f1] to the stretch the player was in the picture for. known: sorted frames where the player
-    was followed. The stretch is the unbroken run (breaks up to VIEW_BREAK) that holds the clip's swings. A clip is
-    left as it is when trimming would drop a swing or leave under CLIP_MIN frames."""
+    was followed. The stretch is the unbroken run (breaks up to VIEW_BREAK) that holds the clip's swings. A clip cut
+    under CLIP_MIN is widened to CLIP_WANT within that stretch; it is left as it is when its swings are in no one
+    stretch or the stretch is shorter than CLIP_LEAST."""
     known = np.asarray(known, int)
     if not len(known):
         return f0, f1
     for a, b in view_runs(known):
-        if all(a <= s <= b for s in swings):
+        if all(a - VIEW_EDGE <= s <= b + VIEW_EDGE for s in swings):      # a swing's fastest moment can fall just after the last sighting
             g0, g1 = max(f0, int(a)), min(f1, int(b))
-            return (g0, g1) if g1 - g0 + 1 >= CLIP_MIN else (f0, f1)
+            if g1 - g0 + 1 < CLIP_MIN:                  # cut short by the player leaving (or arriving): take more of the time they were there
+                g0 = max(int(a), g1 - CLIP_WANT + 1); g1 = min(int(b), g0 + CLIP_WANT - 1)
+            return (g0, g1) if g1 - g0 + 1 >= CLIP_LEAST else (f0, f1)
     return f0, f1
 
 

@@ -70,11 +70,14 @@ class InView(unittest.TestCase):
     def test_clip_is_trimmed_to_the_run_holding_its_swing(self):
         known = np.r_[np.arange(90, 156, 2), np.arange(196, 300, 2)]
         self.assertEqual(HF.in_view(known, 128, 184, [150]), (128, 154))
+        self.assertEqual(HF.in_view(known, 137, 193, [150]), (115, 154))          # cut to 18 frames by her leaving: widened backwards
+        self.assertEqual(HF.in_view(known, 137, 193, [159]), (115, 154))          # fastest moment just after she was last seen
+        self.assertEqual(HF.by_view(known, [159, 210]), [[159], [210]])
         self.assertEqual(HF.in_view(known, 180, 260, [226]), (196, 260))
 
     def test_left_alone_when_too_short_or_the_swing_is_in_no_run(self):
         known = np.arange(100, 110)
-        self.assertEqual(HF.in_view(known, 90, 140, [105]), (90, 140)); self.assertEqual(HF.in_view(known, 300, 340, [320]), (300, 340))
+        self.assertEqual(HF.in_view(np.arange(100, 110), 90, 140, [105]), (90, 140)); self.assertEqual(HF.in_view(known, 300, 340, [320]), (300, 340))
         self.assertEqual(HF.in_view([], 3, 9, [5]), (3, 9))
 
 
