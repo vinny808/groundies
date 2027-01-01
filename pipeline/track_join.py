@@ -8,6 +8,8 @@ import numpy as np
 SCOUT_SHARE = 0.2     # share of a scouting piece a person must be in view for to be followed (0.8 s of a 4 s piece)
 PART_MIN = 4          # frames: a part shorter than this says too little about what the person wears
 SIZE_RATIO = 2.5      # two parts whose heights differ by more than this where they meet are not the same person
+REACH = 2.0           # heights: how far apart two parts may be where they meet, before any running
+RUN = 0.6             # heights a frame: and how much further for each frame between them
 BRIDGE = 8            # frames: a break this short inside a track is bridged (the linker's own reach)
 
 
@@ -22,10 +24,26 @@ def _height(tr, k):
     b = tr["boxes"][k]; return float(b[3] - b[1])
 
 
+def _meets(ka, kb):
+    """Where two frame lists that share no frame change hands: (last frame of one, first frame of the other) pairs."""
+    tag = sorted([(k, 0) for k in ka] + [(k, 1) for k in kb])
+    return [(k0, k1) if w0 == 0 else (k1, k0) for (k0, w0), (k1, w1) in zip(tag, tag[1:]) if w0 != w1]
+
+
+def _fits(pa, pb, k_a, k_b):
+    """Could the person at frame k_a of part a be the one at frame k_b of part b? Alike in size, and no further
+    apart than a person can run in the frames between (REACH heights, plus RUN heights a frame)."""
+    ba, bb = pa["boxes"][k_a], pb["boxes"][k_b]; ha, hb = float(ba[3] - ba[1]), float(bb[3] - bb[1])
+    if max(ha, hb) > SIZE_RATIO * max(1.0, min(ha, hb)):
+        return False
+    far = float(np.hypot((ba[0] + ba[2] - bb[0] - bb[2]) / 2, (ba[1] + ba[3] - bb[1] - bb[3]) / 2))
+    return far <= (REACH + RUN * abs(k_b - k_a)) * (ha + hb) / 2
+
+
 def join(tracks, look_of_track, same, same_min):
     """tracks: dicts with "boxes" {frame: box}. Returns the tracks with parts of one person joined: two parts are
-    joined when their frames do not overlap, their clothes match (same(look, look) >= same_min, and better than any
-    other pairing of either), and their sizes where they meet are within SIZE_RATIO. Short parts (< PART_MIN) and
+    joined when they share no frame, their clothes match (same(look, look) >= same_min; the best-matching pair
+    first), and where one hands over to the other they are alike in size and within a person's reach. Short parts (< PART_MIN) and
     ones whose look cannot be read are left alone."""
     parts = [dict(tr) for tr in tracks]
     for tr in parts:
@@ -40,11 +58,9 @@ def join(tracks, look_of_track, same, same_min):
                 if looks[b] is None:
                     continue
                 ka, kb = sorted(parts[a]["boxes"]), sorted(parts[b]["boxes"])
-                if not (ka[-1] < kb[0] or kb[-1] < ka[0]):
+                if set(ka) & set(kb):
                     continue                                    # in view at the same time: two people
-                first, second = (parts[a], parts[b]) if ka[-1] < kb[0] else (parts[b], parts[a])
-                h0 = _height(first, max(first["boxes"])); h1 = _height(second, min(second["boxes"]))
-                if max(h0, h1) > SIZE_RATIO * max(1.0, min(h0, h1)):
+                if not all(_fits(parts[a], parts[b], k0, k1) for k0, k1 in _meets(ka, kb)):
                     continue
                 s = float(same(looks[a], looks[b]))
                 if s >= same_min and (best is None or s > best[0]):

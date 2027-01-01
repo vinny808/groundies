@@ -41,6 +41,7 @@ def to_court(Hm,p): q=Hm@np.array([p[0],p[1],1.0]); return q[:2]/q[2]
 HINT_BEFORE=20   # frames before a swing's fastest moment in which the ball is looked for at the paddle
 def analyse(D,clip,ref,fps=None):
     _,ball,keep,C,pan=track.run(clip,f'{D}/shot.npz'); Z=np.load(f'{D}/shot.npz'); shp=tuple(Z['mshape']); masks=np.ascontiguousarray(np.unpackbits(Z['masks'],axis=-1)[...,:shp[3]]).view(bool)
+    ball,_=track.off_paddle(ball,masks)      # a bright paddle edge followed as if it were the ball
     W,H=[int(v) for v in Z['WH']]; K2=Z['pred_keypoints_2d']; K3=Z['pred_keypoints_3d']; T=len(C); ev,S=track.events(ball,C,masks,W/1280,boxes=Z['boxes'])
     # Hits-first clips come with the frame where a hit is suspected. If the change-of-path test did not confirm it
     # (the ball is often lost at the paddle), confirm it directly: did the ball come right up to a paddle there?
@@ -59,8 +60,9 @@ def analyse(D,clip,ref,fps=None):
             d,f,p=best; fit=lambda idx:(np.array([np.polyfit(idx,S[idx,0],1)[0],np.polyfit(idx,S[idx,1],1)[0]]) if len(idx)>=3 else np.zeros(2))
             # The nearest sighting is often a frame or two after the ball has left the paddle (it is hidden at the hit).
             # Carry it back along its outgoing path, through the frames it was not seen in, to where it meets the paddle.
-            va_=fit([q for q in range(f,f+6) if q<T and np.isfinite(S[q,0])])
-            for j in range(1,5):
+            aft=[q for q in range(f,f+6) if q<T and np.isfinite(ball[q,0])]
+            va_=np.array([np.polyfit(aft,ball[aft,0],1)[0],np.polyfit(aft,ball[aft,1],1)[0]]) if len(aft)>=3 else None      # in the picture, like the outlines
+            for j in (range(1,5) if va_ is not None else ()):
                 q=f-j
                 if q<0 or np.isfinite(ball[q,0]): break
                 ys,xs=np.where(masks[p,q])
@@ -102,7 +104,8 @@ def analyse(D,clip,ref,fps=None):
             wing='forehand' if (side>0)==(hand=='right') else 'backhand'
             after=[i for i in range(f+3,min(T,f+90)) if np.isfinite(ball[i,0])]; rise=0.0
             if after: ys_=[toref(ball[i],i)[1] for i in after]; rise=(toref(b,f)[1]-min(ys_))/hgt
-            overhead=b[1]<nose[1]-0.05*hgt and pc[1]<nose[1]+0.15*hgt;      # the paddle is up there too: a ball seen late, already risen, is not an overhead va=np.array(e['v_after'])
+            overhead=b[1]<nose[1]-0.05*hgt and pc[1]<nose[1]+0.15*hgt;      # the paddle is up there too: a ball seen late, already risen, is not an overhead
+            va=np.array(e['v_after'])
             kind='overhead smash' if overhead and va[1]>0 else ('overhead' if overhead else ('lob' if rise>1.2 else 'drive or drop'))
             foot=to_court(Hm,toref(ank,f)) if has else None; side_ct=('right side' if toref(ank,f)[0]>corners[0][0]-1 else 'left side') if has else 'unknown'
             d=dict(frame=int(f),t=round(f/30,2),event='hit',player=names[p],hand=hand,hand_share=round(float(np.mean(votes)),2),wing=('two-handed, side unclear' if both and abs(side)<0.15 else ('side unclear' if abs(side)<0.15 else ('two-handed ' if both else '')+wing)),side_m=round(side,2),shot=kind,ball_rise_in_body_heights=round(float(rise),2),contact_height='above head' if overhead else ('above waist' if b[1]<(k2[9][1]+k2[10][1])/2 else 'below waist'))

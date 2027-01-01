@@ -574,6 +574,17 @@ def same_swing(hit_frame, swing_frame):
     return -SWING_HIT_BEFORE <= hit_frame - swing_frame <= SWING_HIT
 
 
+def pair_swings(hit_frames, swing_frames):
+    """Each hit claims the nearest swing it can belong to (same_swing) that no other hit has claimed. Returns the
+    set of claimed swings. One hit never accounts for two swings."""
+    taken = set()
+    for hf in sorted(hit_frames):
+        free = [s for s in swing_frames if s not in taken and same_swing(hf, s)]
+        if free:
+            taken.add(min(free, key=lambda s: abs(hf - s)))
+    return taken
+
+
 
 def add_swing_events(d):
     """A clip's shots.json gains an entry for each swing (hints.json) that has no hit beside it, so the swing is
@@ -585,8 +596,9 @@ def add_swing_events(d):
         return 0
     sj = json.load(open(f"{d}/shots.json")); ev = sj.setdefault("events", []); hits = [e for e in ev if e.get("event") == "hit"]; n = 0
     who = hits[0].get("player") if hits else "Blue"
-    for f in json.load(open(f"{d}/hints.json")):
-        if any(same_swing(e["frame"], f) for e in hits):
+    hints = json.load(open(f"{d}/hints.json")); taken = pair_swings([e["frame"] for e in hits], hints)
+    for f in hints:
+        if f in taken:
             continue
         e = dict(frame=int(f), t=round(f / 30, 2), event="hit", player=who, shot="swing", ball_seen=False,
                  unconfirmed=True,

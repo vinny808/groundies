@@ -216,15 +216,54 @@ def at(ball, f, reach=20):
 ON_PLAYER_REACH = 10    # frames either side of a hit in which the ball must be seen away from the player
 
 
-def on_player(ball, box, k, reach=ON_PLAYER_REACH, least=4):
-    """True when every sighting of the ball within `reach` frames of frame k lies inside the player's box at that
-    frame (box: T x 4, x0 y0 x1 y1), and there are at least `least` of them to judge by."""
-    ball = np.asarray(ball, float); box = np.asarray(box, float); T = min(len(ball), len(box)); n = 0
+def on_player(ball, box, k, reach=ON_PLAYER_REACH, least=4, still=0.25):
+    """True when the tracked dot near frame k is something on the player, not the ball: every sighting within
+    `reach` frames lies inside the player's box at that frame (box: T x 4, x0 y0 x1 y1), there are at least `least`
+    of them, and the dot keeps its place on the body (it moves less than `still` of the player's height relative
+    to the middle of the box). A real ball crosses the body: with the camera close, or behind the player, it can
+    be inside the box the whole time and is still a ball."""
+    ball = np.asarray(ball, float); box = np.asarray(box, float); T = min(len(ball), len(box)); rel = []; hs = []
     for f in range(max(0, int(k) - reach), min(T, int(k) + reach + 1)):
-        if not np.isfinite(ball[f]).all():
+        if not np.isfinite(ball[f]).all() or not np.isfinite(box[f]).all():
             continue
-        n += 1
         if not (box[f, 0] <= ball[f, 0] <= box[f, 2] and box[f, 1] <= ball[f, 1] <= box[f, 3]):
             return False
-    return n >= least
+        rel.append(ball[f] - [(box[f, 0] + box[f, 2]) / 2, (box[f, 1] + box[f, 3]) / 2]); hs.append(box[f, 3] - box[f, 1])
+    if len(rel) < least:
+        return False
+    rel = np.array(rel)
+    return bool(np.ptp(rel, axis=0).max() < still * float(np.median(hs)))
+
+
+ON_PADDLE_RUN = 3       # frames in a row on the paddle before a tracked dot is taken for the paddle itself
+
+
+def off_paddle(ball, masks, mscale=2.0, run=ON_PADDLE_RUN):
+    """The ball track without the stretches where the tracker was following the paddle (a bright paddle edge looks
+    like the ball): sightings that lie on a paddle outline for `run` frames in a row or more are removed. A ball
+    really at the paddle is there for a frame or two. masks: players x frames x h x w at 1/mscale of the picture.
+    Returns (track, frames removed)."""
+    ball = np.array(ball, float); T = min(len(ball), masks.shape[1] if masks.ndim == 4 else 0); on = np.zeros(len(ball), bool)
+    for f in range(T):
+        if not np.isfinite(ball[f]).all():
+            continue
+        x = int(round(ball[f, 0] / mscale)); y = int(round(ball[f, 1] / mscale))
+        if 0 <= y < masks.shape[2] and 0 <= x < masks.shape[3] and masks[:, f, max(0, y - 1):y + 2, max(0, x - 1):x + 2].any():
+            on[f] = True
+    gone = []; f = 0
+    while f < len(on):
+        if on[f]:
+            g = f
+            while g + 1 < len(on) and (on[g + 1] or not np.isfinite(ball[g + 1]).all()) and any(on[g + 1:g + 4]):
+                g += 1
+            while g > f and not on[g]:
+                g -= 1
+            idx = [q for q in range(f, g + 1) if on[q]]
+            if len(idx) >= run:
+                gone += idx
+            f = g + 1
+        else:
+            f += 1
+    ball[gone] = np.nan
+    return ball, gone
 

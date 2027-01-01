@@ -42,6 +42,24 @@ class Join(unittest.TestCase):
         self.assertEqual(sorted(len(t["boxes"]) for t in out), [33, 60])
 
 
+class JoinHard(unittest.TestCase):
+    def test_a_middle_part_still_joins_after_the_outer_two_have(self):
+        parts = [tr(range(0, 10), tag=np.array([.5, .5, 0])), tr(range(20, 30), tag=np.array([.42, .5, .08])), tr(range(45, 60), tag=np.array([.5, .5, 0]))]
+        like = lambda a, b: 1.0 - abs(a[0] - b[0])               # the outer pair is the best match and joins first
+        out = TJ.join(parts, look, like, 0.86)
+        self.assertEqual(len(out), 1); self.assertEqual(len(out[0]["boxes"]), 35)
+
+    def test_same_clothes_across_the_picture_two_frames_apart_is_two_people(self):
+        self.assertEqual(len(TJ.join([tr(range(20, 30), x=50, tag=1), tr(range(31, 45), x=1100, tag=1)], look, same, 0.86)), 2)
+
+    def test_leaving_and_coming_back_nearby_much_later_is_one_person(self):
+        self.assertEqual(len(TJ.join([tr(range(0, 18), x=1500, tag=1), tr(range(38, 60), x=1300, tag=1)], look, same, 0.86)), 1)
+
+    def test_size_boundary(self):
+        self.assertEqual(len(TJ.join([tr(range(0, 12), h=200, tag=1), tr(range(20, 40), h=480, tag=1)], look, same, 0.86)), 1)
+        self.assertEqual(len(TJ.join([tr(range(0, 12), h=200, tag=1), tr(range(20, 40), h=520, tag=1)], look, same, 0.86)), 2)
+
+
 class Seen(unittest.TestCase):
     def test_short_breaks_are_bridged_and_long_ones_are_not(self):
         s = TJ.seen({2: 0, 3: 0, 9: 0, 30: 0, 31: 0}, 40)
@@ -86,6 +104,43 @@ class NotAHit(unittest.TestCase):
     def test_too_few_sightings_to_judge_is_not_called_on_the_player(self):
         T = 40; box = np.tile([100.0, 100, 300, 500], (T, 1)); ball = np.full((T, 2), np.nan); ball[20] = [200, 300]
         self.assertFalse(BT.on_player(ball, box, 20))
+
+
+class NotAHitHard(unittest.TestCase):
+    def test_a_real_ball_inside_a_big_box_the_whole_time_is_still_a_ball(self):
+        T = 60; box = np.tile([250.0, 150, 900, 700], (T, 1)); ball = np.full((T, 2), np.nan)
+        for f in range(20, 31): ball[f] = [300 + 15.0 * (f - 20), 400]
+        for f in range(31, 41): ball[f] = [450 - 20.0 * (f - 30), 380]
+        self.assertFalse(BT.on_player(ball, box, 30))
+
+    def test_a_dot_carried_along_by_a_moving_player_is_on_the_player(self):
+        T = 40; box = np.array([[100.0 + 12 * f, 100, 300 + 12 * f, 500] for f in range(T)]); ball = np.array([[220.0 + 12 * f, 300 + (f % 3)] for f in range(T)])
+        self.assertTrue(BT.on_player(ball, box, 20))
+
+    def test_events_relabels_only_the_on_player_hit(self):
+        T = 60; C = np.tile(np.eye(3), (T, 1, 1)); masks = np.zeros((1, T, 360, 640), bool)
+        ball = np.full((T, 2), np.nan)
+        for f in range(10, 31): ball[f] = [900 - 20.0 * (f - 10), 300]            # flies in from the right
+        for f in range(31, 50): ball[f] = [500 + 25.0 * (f - 30), 280 - 6.0 * (f - 30)]   # and back out
+        for f in range(T): masks[0, f, 140:160, 240:252] = True                  # a paddle at (480..504, 280..320) in the picture
+        small = np.tile([380.0, 150, 560, 700], (T, 1))
+        ev, _ = BT.events(ball, C, masks, 1.0, boxes=small[None])
+        self.assertTrue(any(e["kind"] == "hit" for e in ev))
+
+
+class Overhead(unittest.TestCase):
+    def test_the_outgoing_speed_is_set_in_code_not_lost_in_a_comment(self):
+        import ast
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "shots.py")).read()
+        fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == "analyse")
+        stored = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        self.assertIn("va", stored)
+
+
+class PairSwings(unittest.TestCase):
+    def test_one_hit_accounts_for_one_swing_the_nearest(self):
+        self.assertEqual(HF.pair_swings([112], [100, 120]), {120}); self.assertEqual(HF.pair_swings([112, 98], [100, 120]), {100, 120})
+        self.assertEqual(HF.pair_swings([], [100]), set()); self.assertEqual(HF.pair_swings([300], [100]), set())
 
 
 class SameSwing(unittest.TestCase):
