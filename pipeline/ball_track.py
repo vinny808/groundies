@@ -145,7 +145,7 @@ def run(clip,npz):
     return None,ball,keep,C,pan
 
 GAP_HIT=14         # frames: the longest gap in the ball's track that a hit is looked for in
-def events(ball,C,masks,s,mscale=2.0):
+def events(ball,C,masks,s,mscale=2.0,boxes=None):
     """contacts and bounces from sharp changes in the ball's path (camera movement removed)"""
     T=len(ball); ok=np.isfinite(ball[:,0]); S=np.full((T,2),np.nan)
     for f in np.where(ok)[0]: S[f]=(np.linalg.inv(C[f])@np.array([ball[f,0],ball[f,1],1]))[:2]
@@ -190,6 +190,11 @@ def events(ball,C,masks,s,mscale=2.0):
                 if d<best[0]: best=(d,p)
         kind='hit' if best[0]<26*s else ('bounce' if a[1]>0.5*s and b[1]<a[1]-1.5*s else 'unknown')
         ev.append(dict(frame=int(k),kind=kind,player=int(best[1]) if kind=='hit' else -1,paddle_gap_px=round(float(best[0]),1),v_before=[round(float(v),1) for v in a],v_after=[round(float(v),1) for v in b],change=round(float(dv[k]),1),in_gap=bool(k in gaps)))
+    if boxes is not None:
+        # A "ball" that never leaves the player's own outline is something on the player (a hand, a wristband, the
+        # paddle's edge) that the tracker took for the ball. A struck ball arrives from outside or leaves to outside.
+        for e in ev:
+            if e['kind']=='hit' and on_player(ball,boxes[e['player']],e['frame']): e['kind']='unknown'; e['player']=-1; e['why_not_hit']='the tracked dot never left the player'
     ev.sort(key=lambda e:e['frame']); return ev,S
 
 
@@ -206,4 +211,59 @@ def at(ball, f, reach=20):
     if a is not None or b is not None:
         return ball[a if a is not None else b].copy()
     return None
+
+
+ON_PLAYER_REACH = 10    # frames either side of a hit in which the ball must be seen away from the player
+
+
+def on_player(ball, box, k, reach=ON_PLAYER_REACH, least=4, still=0.25):
+    """True when the tracked dot near frame k is something on the player, not the ball: every sighting within
+    `reach` frames lies inside the player's box at that frame (box: T x 4, x0 y0 x1 y1), there are at least `least`
+    of them, and the dot keeps its place on the body (it moves less than `still` of the player's height relative
+    to the middle of the box). A real ball crosses the body: with the camera close, or behind the player, it can
+    be inside the box the whole time and is still a ball."""
+    ball = np.asarray(ball, float); box = np.asarray(box, float); T = min(len(ball), len(box)); rel = []; hs = []
+    for f in range(max(0, int(k) - reach), min(T, int(k) + reach + 1)):
+        if not np.isfinite(ball[f]).all() or not np.isfinite(box[f]).all():
+            continue
+        if not (box[f, 0] <= ball[f, 0] <= box[f, 2] and box[f, 1] <= ball[f, 1] <= box[f, 3]):
+            return False
+        rel.append(ball[f] - [(box[f, 0] + box[f, 2]) / 2, (box[f, 1] + box[f, 3]) / 2]); hs.append(box[f, 3] - box[f, 1])
+    if len(rel) < least:
+        return False
+    rel = np.array(rel)
+    return bool(np.ptp(rel, axis=0).max() < still * float(np.median(hs)))
+
+
+ON_PADDLE_RUN = 3       # frames in a row on the paddle before a tracked dot is taken for the paddle itself
+
+
+def off_paddle(ball, masks, mscale=2.0, run=ON_PADDLE_RUN):
+    """The ball track without the stretches where the tracker was following the paddle (a bright paddle edge looks
+    like the ball): sightings that lie on a paddle outline for `run` frames in a row or more are removed. A ball
+    really at the paddle is there for a frame or two. masks: players x frames x h x w at 1/mscale of the picture.
+    Returns (track, frames removed)."""
+    ball = np.array(ball, float); T = min(len(ball), masks.shape[1] if masks.ndim == 4 else 0); on = np.zeros(len(ball), bool)
+    for f in range(T):
+        if not np.isfinite(ball[f]).all():
+            continue
+        x = int(round(ball[f, 0] / mscale)); y = int(round(ball[f, 1] / mscale))
+        if 0 <= y < masks.shape[2] and 0 <= x < masks.shape[3] and masks[:, f, max(0, y - 1):y + 2, max(0, x - 1):x + 2].any():
+            on[f] = True
+    gone = []; f = 0
+    while f < len(on):
+        if on[f]:
+            g = f
+            while g + 1 < len(on) and (on[g + 1] or not np.isfinite(ball[g + 1]).all()) and any(on[g + 1:g + 4]):
+                g += 1
+            while g > f and not on[g]:
+                g -= 1
+            idx = [q for q in range(f, g + 1) if on[q]]
+            if len(idx) >= run:
+                gone += idx
+            f = g + 1
+        else:
+            f += 1
+    ball[gone] = np.nan
+    return ball, gone
 

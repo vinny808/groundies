@@ -101,11 +101,18 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
                 tracks.append({"boxes": {i: b}, "box": b, "last": i})
 
     # 3. Players = upright people, in view for most of the clip, who are holding a paddle.
-    #    (Known gap: a player who is in view for under 60% of the clip is dropped.)
+    #    When scouting, a player who runs out of the picture and back is still a player: the parts of one person
+    #    are joined (same clothes, never in view at the same time), and a shorter time in view is enough.
+    import track_join
+    scouting = focus is None and (scout or anyone)
+    if scouting:
+        import who as _who
+        tracks = track_join.join(tracks, lambda tr: track_join.look_of(tr, frames, _who.look), _who.same, _who.SAME_MIN)
+    share = track_join.SCOUT_SHARE if scouting else 0.6
     cand = []
     why = {"short": 0, "cut_off_bottom": 0, "cut_off_top": 0, "small": 0, "not_upright": 0}
     for tr in tracks:
-        if len(tr["boxes"]) < 0.6 * T: why["short"] += 1; continue
+        if len(tr["boxes"]) < share * T: why["short"] += 1; continue
         B = np.array(list(tr["boxes"].values()))
         h = np.median(B[:, 3] - B[:, 1]); wd = np.median(B[:, 2] - B[:, 0])
         if np.median(B[:, 3]) > H - 6: why["cut_off_bottom"] += 1; continue
@@ -179,6 +186,7 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
         for c in range(4):
             boxes[p, :, c] = np.interp(np.arange(T), ks, [tr["boxes"][k][c] for k in ks])
         boxes[p] = boxes[p] + np.array([-12, -10, 12, 10]) * sc_px
+    seen = np.stack([track_join.seen(tr["boxes"], T) for tr in players])        # False where the player was out of the picture
     out["player_frames_seen"] = [len(tr["boxes"]) for tr in players]
     out["player_height_px"] = [int(np.median(boxes[p, :, 3] - boxes[p, :, 1])) for p in range(P)]
 
@@ -302,7 +310,7 @@ def run_core(clip_dir, max_players=4, progress=lambda msg: None, focus=None, pic
     # 6. Save. Paddle outlines are at half resolution, bit-packed.
     os.makedirs(f"{clip_dir}/out", exist_ok=True)
     np.savez_compressed(
-        f"{clip_dir}/out/shot.npz", faces=faces, boxes=boxes, masks=np.packbits(masks, axis=-1),
+        f"{clip_dir}/out/shot.npz", faces=faces, boxes=boxes, seen=seen, masks=np.packbits(masks, axis=-1),
         mshape=np.array(masks.shape), WH=np.array([W, H]),
         **({"fit_vertices": fit_v} if fit_v is not None else {}),
         **{k: np.stack([np.stack(acc[k][p]) for p in range(P)]).astype(np.float16 if k == "pred_vertices" else np.float32)
