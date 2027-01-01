@@ -35,8 +35,8 @@ SUF = f"-{STAGE}" if STAGE else ""
 app = modal.App("groundies-serve" + SUF)
 
 gpu_image = modal.Image.from_id("im-GHBOduN3PKspoJMSJJFHxN").pip_install("fastapi[standard]==0.115.6", "transformers==4.46.3")   # transformers: the paddle-in-hand detector (paddle_seed.py); its weights are kept on the models Volume
-web_image = (modal.Image.debian_slim(python_version="3.11").apt_install("ffmpeg")
-             .pip_install("fastapi[standard]==0.115.6", "numpy>=2.0,<3", "opencv-python-headless==5.0.0.93", "scipy>=1.14"))   # OpenCV pinned to the version the ball tracker was developed on: its results shift between versions
+web_image = (modal.Image.debian_slim(python_version="3.11").apt_install("ffmpeg", "fonts-inter", "fonts-dejavu-core")      # fonts and Pillow: the phase breakdown video's text (phases.py)
+             .pip_install("fastapi[standard]==0.115.6", "numpy>=2.0,<3", "opencv-python-headless==5.0.0.93", "scipy>=1.14", "pillow>=11"))   # OpenCV pinned to the version the ball tracker was developed on: its results shift between versions
 # The studio reel is drawn by Blender (as a Python module) on a GPU. Its own image: nothing else needs Blender.
 studio_image = (modal.Image.debian_slim(python_version="3.13")
                 .apt_install("libx11-6", "libxxf86vm1", "libxfixes3", "libxi6", "libxrender1", "libxkbcommon0", "libsm6", "libgl1", "libegl1", "libgomp1", "ffmpeg", "fonts-inter", "fonts-dejavu-core")
@@ -820,7 +820,7 @@ def web():
                 import shutil
                 shutil.move(tmp, out); data.commit()
             except Exception as e:
-                raise HTTPException(500, f"The breakdown video could not be made: {type(e).__name__}")
+                raise HTTPException(500, f"The breakdown video could not be made: {type(e).__name__}: {str(e)[:160]}")
         return FileResponse(out, media_type="video/mp4", filename="groundies-phase-breakdown.mp4")
 
     @api.post("/api/redraw/{job}")

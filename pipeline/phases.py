@@ -110,8 +110,10 @@ def skeleton(img, k2, to, colour):
 def make(clip_dir, k, report, out, fps=30):
     """Write the phase breakdown video for hit k of clip_dir to `out`. Returns dict(frames, checkpoints)."""
     sj = json.load(open(f"{clip_dir}/shots.json")); hits = [e for e in sj.get("events", []) if e.get("event") == "hit"]; e = hits[k]
-    Z = np.load(f"{clip_dir}/shot.npz", allow_pickle=True); p = NAMES.index(e["player"]) if e.get("player") in NAMES else 0; p = min(p, Z["boxes"].shape[0] - 1)
-    K2 = Z["pred_keypoints_2d"][p].astype(float); B = Z["boxes"][p].astype(float); T = len(K2); Wv, Hv = [int(v) for v in Z["WH"]]
+    with np.load(f"{clip_dir}/shot.npz", allow_pickle=True) as Z:      # closed at once: a file left open stops the Volume from reloading
+        p = NAMES.index(e["player"]) if e.get("player") in NAMES else 0; p = min(p, Z["boxes"].shape[0] - 1)
+        K2 = Z["pred_keypoints_2d"][p].astype(float); B = Z["boxes"][p].astype(float); Wv, Hv = [int(v) for v in Z["WH"]]
+    T = len(K2)
     ang = e.get("angles") or {}
     if "contact" not in ang:
         ang = dict(contact=int(e["frame"]))
@@ -148,7 +150,9 @@ def make(clip_dir, k, report, out, fps=30):
         else:
             scr = panel(report, done, label) if done >= 0 else base
             put(scr, f); put(scr, f)                        # half speed between checkpoints
-    ff.stdin.close(); ff.wait()
+    ff.stdin.close()
+    if ff.wait() != 0 or not os.path.exists(out):
+        raise RuntimeError("the video could not be written")
     return dict(frames=n, checkpoints=cps, seconds=round(n / fps, 1))
 
 

@@ -81,5 +81,11 @@ class Checkpoints(unittest.TestCase):
         self.assertGreater(win[50][0], win[10][0] + 300)
 
 
+class Files(unittest.TestCase):
+    def test_the_video_maker_does_not_leave_the_clip_data_open(self):
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "phases.py")).read()
+        self.assertIn("with np.load(", src); self.assertEqual(src.count("np.load("), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
