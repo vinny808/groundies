@@ -269,6 +269,8 @@ def wrist_speeds(job, p, sel=None):
             continue
         Z = np.load(f, allow_pickle=True); K = Z["pred_keypoints_3d"][q].astype(float); K2 = Z["pred_keypoints_2d"][q].astype(float); st = w.get("step", 1)
         g = w["f0"] + np.arange(len(K)) * st; ok = g < T
+        if "seen" in Z.files:                                  # out of the picture: the stored pose there is of nobody
+            ok = ok & Z["seen"][q][:len(K)].astype(bool)
         rel[g[ok]] = (K[:, [41, 62]] - K[:, [9, 10]].mean(1, keepdims=True))[ok]            # both wrists, relative to the hips
         wr[g[ok], 0] = K2[ok, 41]; wr[g[ok], 1] = K2[ok, 62]
     sp = np.full((T, 2), np.nan)
@@ -323,7 +325,9 @@ def scout_tracks(job, p):
         d = f"{job}/{w['dir']}"
         if not os.path.exists(f"{d}/shot.npz"):
             continue
-        B = np.load(f"{d}/shot.npz", allow_pickle=True)["boxes"]; n = B.shape[1]; want = sorted({0, n // 2, n - 1}); fr = {}
+        Zs = np.load(f"{d}/shot.npz", allow_pickle=True); B = Zs["boxes"]; n = B.shape[1]; fr = {}
+        inview = [np.where(Zs["seen"][q][:n])[0] if "seen" in Zs.files and Zs["seen"][q][:n].any() else np.arange(n) for q in range(B.shape[0])]
+        wants = [sorted({int(v[0]), int(v[len(v) // 2]), int(v[-1])}) for v in inview]; want = sorted({k for ws in wants for k in ws})
         cap = cv2.VideoCapture(f"{d}/clip.mp4"); i = 0
         while i <= want[-1]:
             ok, x = cap.read()
@@ -334,9 +338,28 @@ def scout_tracks(job, p):
             i += 1
         cap.release()
         for q in range(B.shape[0]):
-            ls = [l for l in (who.look(fr[i], B[q, i]) for i in want if i in fr) if l is not None]
-            out.append(dict(piece=w["dir"], idx=q, look=np.mean(ls, 0) if ls else None, size=float(np.median(B[q, :, 3] - B[q, :, 1]))))
+            ls = [l for l in (who.look(fr[i], B[q, i]) for i in wants[q] if i in fr) if l is not None]
+            out.append(dict(piece=w["dir"], idx=q, look=np.mean(ls, 0) if ls else None, size=float(np.median((B[q, :, 3] - B[q, :, 1])[inview[q]]))))
     return out
+
+
+VIEW_BREAK = 12     # frames: the player unseen for longer than this has left the picture
+CLIP_MIN = 24       # frames: a clip is not trimmed below this
+
+
+def in_view(known, f0, f1, swings):
+    """Trim a clip [f0, f1] to the stretch the player was in the picture for. known: sorted frames where the player
+    was followed. The stretch is the unbroken run (breaks up to VIEW_BREAK) that holds the clip's swings. A clip is
+    left as it is when trimming would drop a swing or leave under CLIP_MIN frames."""
+    known = np.asarray(known, int)
+    if not len(known):
+        return f0, f1
+    cuts = np.where(np.diff(known) > VIEW_BREAK)[0]; starts = np.r_[known[0], known[cuts + 1]]; ends = np.r_[known[cuts], known[-1]]
+    for a, b in zip(starts, ends):
+        if all(a <= s <= b for s in swings):
+            g0, g1 = max(f0, int(a)), min(f1, int(b))
+            return (g0, g1) if g1 - g0 + 1 >= CLIP_MIN else (f0, f1)
+    return f0, f1
 
 
 def swing_clips(swings, T):
@@ -388,6 +411,7 @@ def swing_plan(job, video, fps_real=30.0, progress=lambda msg: None):
         hand = int(round(np.mean(lead))) if lead else 0
         known = np.where(np.isfinite(wr[:, hand, 0]))[0]
         for w in swing_clips(sw, T):
+            w["f0"], w["f1"] = in_view(known, w["f0"], w["f1"], w["hits"])
             f = w["hits"][0]; g = known[np.argmin(np.abs(known - f))]; hw = lead[sw.index(f)]
             w["focus"] = [int(f - w["f0"]), float(wr[g, hw, 0]), float(wr[g, hw, 1])]      # the swinging hand: the GPU step follows whoever is there
             if name:
@@ -517,6 +541,13 @@ def flights(job, video, fps_real=None):
 
 
 SWING_HIT = 15      # frames: a hit this close to a swing's fastest moment is that swing's hit
+SWING_HIT_BEFORE = 22   # ... or this many frames before it: the hand is often fastest after the ball has gone
+
+
+def same_swing(hit_frame, swing_frame):
+    """True when a hit at hit_frame belongs to the swing whose fastest moment is swing_frame."""
+    return -SWING_HIT_BEFORE <= hit_frame - swing_frame <= SWING_HIT
+
 
 
 def add_swing_events(d):
@@ -530,7 +561,7 @@ def add_swing_events(d):
     sj = json.load(open(f"{d}/shots.json")); ev = sj.setdefault("events", []); hits = [e for e in ev if e.get("event") == "hit"]; n = 0
     who = hits[0].get("player") if hits else "Blue"
     for f in json.load(open(f"{d}/hints.json")):
-        if any(abs(e["frame"] - f) <= SWING_HIT for e in hits):
+        if any(same_swing(e["frame"], f) for e in hits):
             continue
         e = dict(frame=int(f), t=round(f / 30, 2), event="hit", player=who, shot="swing", ball_seen=False,
                  unconfirmed=True,
@@ -558,7 +589,7 @@ def swing_report(job, p, rows):
         else:
             why = "ball not seen at the paddle"
         for f in w["hits"]:
-            near = [(abs(e["frame"] - f), k) for k, e in enumerate(hits) if e.get("clip") == w["dir"] and k not in used and abs(e["frame"] - f) <= SWING_HIT]
+            near = [(abs(e["frame"] - f), k) for k, e in enumerate(hits) if e.get("clip") == w["dir"] and k not in used and same_swing(e["frame"], f)]
             r = dict(frame=int(f), t=round(f / 30, 2), clip=w["dir"], hit=bool(near))
             if w.get("who"):
                 r["player"] = w["who"]

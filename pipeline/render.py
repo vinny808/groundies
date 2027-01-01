@@ -9,13 +9,13 @@ def prep():
     P,T=shp[0],shp[1]; f=float(np.median(Z['focal_length'])); cam=Z['pred_cam_t'].astype(np.float32)
     k=np.ones(5)/5; cam_s=np.stack([np.stack([np.convolve(np.pad(cam[p,:,c],2,mode='edge'),k,mode='valid') for c in range(3)],1) for p in range(P)])
     V=Z['pred_vertices'].astype(np.float32)+cam_s[:,:,None,:]; K=Z['pred_keypoints_3d'].astype(np.float32)+cam[:,:,None,:]
-    frs,ball,keep,Cm,pan=BT.run(CLIP,f'{D}/shot.npz'); evs,Sb=BT.events(ball,Cm,masks,W/1280.0); hits=[e for e in evs if e['kind']=='hit']
+    frs,ball,keep,Cm,pan=BT.run(CLIP,f'{D}/shot.npz'); evs,Sb=BT.events(ball,Cm,masks,W/1280.0,boxes=Z['boxes']); hits=[e for e in evs if e['kind']=='hit']
     # Swings found from the player's own motion (hints.json) count as moments to show even when the ball was not seen at the
     # paddle: with loose balls about, the ball tracker often misses it. They carry no ball speeds and are marked swing_only.
     try: _sw=[int(x) for x in json.load(open(f'{D}/hints.json'))] if (os.path.exists(f'{D}/scouted') or os.path.exists(f'{D}/unconfirmed') or not hits) else []
     except Exception: _sw=[]
     for _f in _sw:
-        if 0<=_f<len(ball) and not any(abs(e['frame']-_f)<=15 for e in hits): hits.append(dict(frame=_f,kind='hit',player=0,paddle_gap_px=0.0,v_before=[0.0,0.0],v_after=[0.0,0.0],change=0.0,swing_only=True))
+        if 0<=_f<len(ball) and not any(-22<=e['frame']-_f<=15 for e in hits): hits.append(dict(frame=_f,kind='hit',player=0,paddle_gap_px=0.0,v_before=[0.0,0.0],v_after=[0.0,0.0],change=0.0,swing_only=True))
     hits.sort(key=lambda e:e['frame'])
     print('ball found in',int(np.isfinite(ball[:,0]).sum()),'of',T,'frames | camera pan px',round(max(pan)-min(pan))); [print(' event',json.dumps(e)) for e in evs]
     pins=[dict() for _ in range(P)]

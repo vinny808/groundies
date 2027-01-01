@@ -145,7 +145,7 @@ def run(clip,npz):
     return None,ball,keep,C,pan
 
 GAP_HIT=14         # frames: the longest gap in the ball's track that a hit is looked for in
-def events(ball,C,masks,s,mscale=2.0):
+def events(ball,C,masks,s,mscale=2.0,boxes=None):
     """contacts and bounces from sharp changes in the ball's path (camera movement removed)"""
     T=len(ball); ok=np.isfinite(ball[:,0]); S=np.full((T,2),np.nan)
     for f in np.where(ok)[0]: S[f]=(np.linalg.inv(C[f])@np.array([ball[f,0],ball[f,1],1]))[:2]
@@ -190,6 +190,11 @@ def events(ball,C,masks,s,mscale=2.0):
                 if d<best[0]: best=(d,p)
         kind='hit' if best[0]<26*s else ('bounce' if a[1]>0.5*s and b[1]<a[1]-1.5*s else 'unknown')
         ev.append(dict(frame=int(k),kind=kind,player=int(best[1]) if kind=='hit' else -1,paddle_gap_px=round(float(best[0]),1),v_before=[round(float(v),1) for v in a],v_after=[round(float(v),1) for v in b],change=round(float(dv[k]),1),in_gap=bool(k in gaps)))
+    if boxes is not None:
+        # A "ball" that never leaves the player's own outline is something on the player (a hand, a wristband, the
+        # paddle's edge) that the tracker took for the ball. A struck ball arrives from outside or leaves to outside.
+        for e in ev:
+            if e['kind']=='hit' and on_player(ball,boxes[e['player']],e['frame']): e['kind']='unknown'; e['player']=-1; e['why_not_hit']='the tracked dot never left the player'
     ev.sort(key=lambda e:e['frame']); return ev,S
 
 
@@ -206,4 +211,20 @@ def at(ball, f, reach=20):
     if a is not None or b is not None:
         return ball[a if a is not None else b].copy()
     return None
+
+
+ON_PLAYER_REACH = 10    # frames either side of a hit in which the ball must be seen away from the player
+
+
+def on_player(ball, box, k, reach=ON_PLAYER_REACH, least=4):
+    """True when every sighting of the ball within `reach` frames of frame k lies inside the player's box at that
+    frame (box: T x 4, x0 y0 x1 y1), and there are at least `least` of them to judge by."""
+    ball = np.asarray(ball, float); box = np.asarray(box, float); T = min(len(ball), len(box)); n = 0
+    for f in range(max(0, int(k) - reach), min(T, int(k) + reach + 1)):
+        if not np.isfinite(ball[f]).all():
+            continue
+        n += 1
+        if not (box[f, 0] <= ball[f, 0] <= box[f, 2] and box[f, 1] <= ball[f, 1] <= box[f, 3]):
+            return False
+    return n >= least
 
