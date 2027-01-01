@@ -493,6 +493,9 @@ def _hits_progress(p, before, count, n, gpus):
     return f"Analysed {done} of {n} possible hits" + on, 25 + int(50 * done / max(1, n))
 
 
+_OLD_SCORES = {}
+
+
 def _score_of(d):
     """The technique score and shot type to show in the history list, or nothing if there is no report."""
     try:
@@ -850,6 +853,10 @@ def web():
             if not st:
                 continue
             sm = st.get("summary") or {}
+            if st.get("state") == "done" and "score" not in sm:      # analysed before there was a coach: scored now from what was saved, once per container
+                if j not in _OLD_SCORES:
+                    _OLD_SCORES[j] = _score_of(f"{JOBS}/{j}")
+                sm = dict(sm, **_OLD_SCORES[j])
             out.append(dict(job=j, state=st.get("state"), mode=st.get("mode") or "clip", created=st.get("created"), name=st.get("name"),
                             seconds=st.get("seconds") or round((sm.get("frames") or 0) / 30), hits=sm.get("hits"), players=sm.get("players"), score=sm.get("score"), shot=sm.get("shot"),
                             has_video=st.get("state") == "done" and not sm.get("no_video"), quiet=round(time.time() - st.get("updated", 0))))
