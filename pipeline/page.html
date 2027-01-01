@@ -19,6 +19,23 @@
   button { width:100%; padding:14px; border:0; border-radius:12px; background:var(--accent); color:#1a1400; font-size:17px; font-weight:700; margin-top:12px; }
   button.ghost { background:transparent; color:var(--text); border:1px solid var(--line); font-weight:600; }
   button:disabled { opacity:.45; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  .chips button { width:auto; margin:0; padding:9px 14px; border-radius:999px; font-size:15px; }
+  .chips button.on { background:#2f6bff; border-color:#2f6bff; color:#fff; }
+  #coach { margin-bottom:14px; }
+  #coach .ring { display:flex; align-items:center; gap:16px; }
+  #coach .ring svg { width:104px; height:104px; flex:none; }
+  #coach .big { font-size:34px; font-weight:800; line-height:1; }
+  #coach .sub { color:var(--dim); font-size:14px; margin-top:4px; }
+  #coach h3 { font-size:16px; margin:18px 0 8px; }
+  #coach .fix, #coach .ph { border:1px solid var(--line); border-radius:12px; padding:12px; margin-top:8px; }
+  #coach .fix b { display:block; font-size:16px; }
+  #coach .why { background:rgba(47,107,255,.16); border-radius:8px; padding:8px 10px; margin:8px 0; font-size:14px; }
+  #coach .drill { color:var(--dim); font-size:14px; margin-top:8px; }
+  #coach .ph { display:flex; justify-content:space-between; gap:10px; align-items:baseline; }
+  #coach .ph small { color:var(--dim); display:block; margin-top:2px; }
+  #coach .good { color:var(--ok); } #coach .work { color:#ffd23f; } #coach .fixc { color:var(--bad); } #coach .unjudged { color:var(--dim); }
+  #trend { margin:4px 0 12px; } #trend svg { width:100%; height:70px; display:block; }
   video { width:100%; border-radius:10px; background:#000; display:block; }
   .wheel { position:relative; height:54px; margin-top:10px; border-radius:10px; border:1px solid #2a3340; cursor:grab; touch-action:pan-y; user-select:none; -webkit-user-select:none; overflow:hidden;
            background-color:#161c24; background-image:repeating-linear-gradient(90deg, rgba(255,255,255,.55) 0 2px, transparent 2px 60px), repeating-linear-gradient(90deg, rgba(255,255,255,.22) 0 1px, transparent 1px 12px); background-position:0 0, 0 0; }
@@ -83,6 +100,8 @@
         <div><label>Start (seconds)</label><input type="number" id="start" min="0" step="0.1" value="0" inputmode="decimal"></div>
         <div><label>Length (seconds, up to <span id="maxv">__WHOLE_MAX__</span>)</label><input type="number" id="len" min="1" step="0.1" value="30" inputmode="decimal"></div>
       </div>
+      <label style="margin-top:12px; display:block">Which shot is it? (optional: the coach judges it as that shot)</label>
+      <div class="chips" id="shotChips"><button class="ghost" data-s="serve">Serve</button><button class="ghost" data-s="forehand">Forehand</button><button class="ghost" data-s="backhand">Backhand</button><button class="ghost" data-s="soft">Soft shot</button><button class="ghost" data-s="volley">Volley</button><button class="ghost" data-s="overhead">Overhead</button></div>
       <label class="check"><input type="checkbox" id="slowmo"><span>This video is already slow motion (a replay or slow-mo recording). Leave off for normal-speed video.</span></label>
       <div id="whoBox">
         <label class="check"><input type="checkbox" id="everyone"><span>Follow every player and show all their swings. Much slower: about 28 minutes for a 43-second clip in testing. Tapping one player below is quicker.</span></label>
@@ -129,6 +148,8 @@
       <div id="reelMsg" class="msg dim">A clean, shareable version: a fit model in your pose, with the paddle and ball. Takes a few minutes of GPU time.</div>
       <video id="reelVid" class="hidden" controls playsinline loop style="width:100%; border-radius:10px; margin-top:10px; background:#07101f"></video>
     </div>
+    <div id="coach" class="hidden"></div>
+    <video id="phaseVid" class="hidden" controls playsinline loop style="width:100%; border-radius:10px; margin-bottom:12px; background:#0c101a"></video>
     <video id="result" controls playsinline loop></video>
     <div id="stepper">
       <div class="wheel" id="fWheel" role="slider" tabindex="0" aria-label="Drag to move frame by frame"><div class="mark"></div></div>
@@ -203,10 +224,54 @@ function upload(url, file, onProgress) {            // XMLHttpRequest, because f
     x.send(file);
   });
 }
+function el(tag, cls, text) { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; }
+document.querySelectorAll("#shotChips button").forEach(b => b.onclick = e => { e.preventDefault(); const was = b.classList.contains("on"); document.querySelectorAll("#shotChips button").forEach(o => o.classList.remove("on")); if (!was) b.classList.add("on"); });
+// Your technique scores over time, oldest to newest, from the history list.
+function trend(rows, box) {
+  const pts = rows.filter(j => j.state === "done" && j.score != null && j.created).sort((a, b) => a.created - b.created);
+  if (pts.length < 2) return;
+  const w = 320, h = 70, lo = 3, hi = 10, X = i => 8 + i * (w - 16) / (pts.length - 1), Y = v => h - 8 - (v - lo) / (hi - lo) * (h - 16);
+  const t = el("div"); t.id = "trend"; t.appendChild(el("small", "dim", "Technique score, oldest to newest: " + pts[0].score + " to " + pts[pts.length - 1].score));
+  const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg"); svg.setAttribute("viewBox", "0 0 " + w + " " + h); svg.setAttribute("preserveAspectRatio", "none");
+  const line = document.createElementNS(ns, "polyline"); line.setAttribute("points", pts.map((j, i) => X(i).toFixed(1) + "," + Y(j.score).toFixed(1)).join(" ")); line.setAttribute("fill", "none"); line.setAttribute("stroke", "#2f6bff"); line.setAttribute("stroke-width", "2.5"); svg.appendChild(line);
+  pts.forEach((j, i) => { const c = document.createElementNS(ns, "circle"); c.setAttribute("cx", X(i)); c.setAttribute("cy", Y(j.score)); c.setAttribute("r", 3.5); c.setAttribute("fill", "#eef2f6"); svg.appendChild(c); });
+  t.appendChild(svg); box.appendChild(t);
+}
+// The coach report: score, coach's take, the fixes that matter most, and each phase. Rules applied to what was measured.
+let COACH = null;
+async function coach(job) {
+  const box = $("coach"); box.textContent = ""; show("coach", false); show("phaseVid", false); $("phaseVid").removeAttribute("src"); COACH = null;
+  let rep; try { const r = await fetch("api/coach/" + job, { headers:H() }); if (!r.ok) return; rep = await r.json(); } catch(e) { return; }
+  if (cur !== job || !rep.swings || !rep.swings.length) return;
+  COACH = { job, rep, k: rep.lead || 0 }; drawCoach(); show("coach", true);
+}
+function drawCoach() {
+  const box = $("coach"), { job, rep, k } = COACH, r = rep.swings[k]; box.textContent = "";
+  if (rep.swings.length > 1) {
+    const pick = el("div", "chips"); rep.swings.forEach((s, i) => { const b = el("button", "ghost" + (i === k ? " on" : ""), (s.confirmed ? "Hit" : "Swing") + " at " + s.t + " s" + (s.score != null ? " · " + s.score : "")); b.onclick = () => { COACH.k = i; show("phaseVid", false); drawCoach(); }; pick.appendChild(b); });
+    box.appendChild(pick);
+  }
+  const ring = el("div", "ring"), ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg"); svg.setAttribute("viewBox", "0 0 104 104");
+  const arc = (frac, col) => { const c = document.createElementNS(ns, "circle"); c.setAttribute("cx", 52); c.setAttribute("cy", 52); c.setAttribute("r", 44); c.setAttribute("fill", "none"); c.setAttribute("stroke", col); c.setAttribute("stroke-width", 9); c.setAttribute("stroke-linecap", "round"); c.setAttribute("stroke-dasharray", (276.5 * frac).toFixed(1) + " 276.5"); c.setAttribute("transform", "rotate(-90 52 52)"); svg.appendChild(c); };
+  arc(1, "#2a3442"); if (r.score != null) arc(r.score / 10, "#2f6bff");
+  ring.appendChild(svg); const txt = el("div"); txt.appendChild(el("div", "big", r.score != null ? r.score + " / 10" : "Not scored")); txt.appendChild(el("div", "sub", (r.label || "Swing") + (r.level ? " · " + r.level : "") + (r.confirmed ? "" : " · contact not confirmed"))); ring.appendChild(txt); box.appendChild(ring);
+  box.appendChild(el("h3", null, "Coach's take")); box.appendChild(el("div", null, r.take));
+  const pv = el("button", "ghost", "Play the phase breakdown video"); pv.onclick = async () => {
+    pv.disabled = true; pv.textContent = "Making the breakdown video";
+    try { const v = await fetch("api/phases/" + job + "/" + k, { headers:H() }); if (!v.ok) throw 0; const b = await v.blob(); if (COACH && COACH.job === job && COACH.k === k) { $("phaseVid").src = URL.createObjectURL(b); show("phaseVid", true); $("phaseVid").play().catch(() => {}); } pv.textContent = "Play the phase breakdown video"; }
+    catch(e) { pv.textContent = "The breakdown video could not be made"; }
+    pv.disabled = false;
+  }; box.appendChild(pv);
+  if (r.fixes.length) { box.appendChild(el("h3", null, "Priority fixes, biggest gain first")); r.fixes.forEach(f => { const c = el("div", "fix"); c.appendChild(el("b", null, f.rank + ". " + f.title)); c.appendChild(el("div", "why", f.benefit)); c.appendChild(el("div", null, f.detail)); c.appendChild(el("div", "drill", "Drill: " + f.drill.name + ". " + f.drill.how + " " + f.drill.sets + ". Focus: " + f.drill.focus)); box.appendChild(c); }); }
+  box.appendChild(el("h3", null, "Phase by phase"));
+  r.phases.forEach((ph, i) => { const c = el("div", "ph"), l = el("div"); l.appendChild(el("b", null, (i + 1) + ". " + ph.name)); l.appendChild(el("small", null, ph.cue)); c.appendChild(l); c.appendChild(el("b", ph.status === "fix" ? "fixc" : ph.status, ph.score != null ? String(ph.score) : "n/a")); box.appendChild(c); });
+  r.notes.forEach(n => box.appendChild(el("div", "msg dim", n)));
+}
 async function library() {
   try {
     const r = await fetch("api/jobs", { headers:H() }); if (!r.ok) return;
     const rows = await r.json(), box = $("lib"); box.textContent = "";
+    trend(rows, box);
     for (const j of rows) {
       const row = document.createElement("div"); row.className = "lib";
       const t = document.createElement("div"); t.className = "t";
@@ -216,7 +281,7 @@ async function library() {
       const working = ["uploaded","planning","planned","gpu_running","gpu_done","finishing","running"].includes(j.state);
       const what = j.state === "done" ? (j.mode === "hits" ? (j.hits || 0) + " hit" + (j.hits === 1 ? "" : "s") : "all players") + ", " + (j.seconds || "?") + " s"
                  : j.state === "error" ? "didn't finish" : working ? (j.quiet > 1800 ? "stopped part-way" : "in progress") : "";
-      s.textContent = [when, what].filter(Boolean).join(" · ");
+      s.textContent = [when, what, j.score != null ? "score " + j.score : ""].filter(Boolean).join(" · ");
       t.appendChild(b); t.appendChild(s); row.appendChild(t);
       if (j.state === "done" || working) { const o = document.createElement("button"); o.className = "ghost"; o.textContent = j.state === "done" ? "Open" : "Resume"; o.onclick = () => { store.set("g_job", j.job); t0 = 0; asked = {}; watch(j.job); }; row.appendChild(o); }
       const d = document.createElement("button"); d.className = "ghost"; d.textContent = "Delete";
@@ -315,6 +380,7 @@ $("go").onclick = async () => {
   try {
     const q = new URLSearchParams({ start:$("start").value||"0", seconds:secs, slowmo:$("slowmo").checked?1:0, mode:m, name:f.name });
     if (!who && m === "hits" && $("everyone").checked) q.set("everyone", "1");
+    const shotOn = document.querySelector("#shotChips button.on"); if (shotOn) q.set("shot", shotOn.dataset.s);
     if (who && m === "hits") { q.set("who_x", who.x.toFixed(4)); q.set("who_y", who.y.toFixed(4)); q.set("who_t", Math.max(0, who.t - (parseFloat($("start").value) || 0)).toFixed(2)); }
     const { job } = await upload("api/upload?" + q, f, (sent, total) => {
       const el = (Date.now() - t0) / 1000, rate = sent / Math.max(el, 0.5), left = (total - sent) / Math.max(rate, 1);
@@ -385,6 +451,7 @@ async function done(job, s) {
     blob = blobs.video = got; $("result").src = urls.video = URL.createObjectURL(blob);
   }
   show("redrawBtn", !!(m.no_video && m.mode === "hits" && m.swings)); $("redrawBtn").onclick = async () => { show("redrawBtn", false); t0 = 0; await fetch("api/redraw/" + job, { method:"POST", headers:H() }); watch(job); };
+  coach(job);
   show("which", !!m.study && !m.no_video); show("viewerTab", !!m.scenes); show("stepsTab", !!m.steps); show("compareTab", !!m.scenes); V3.n = m.scenes || 0; V3.k = 0; V3.cache = {}; show("viewer", false); show("compareBox", false); show("result", !m.no_video);
   $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o.dataset.which === "video"));
   const secs = Math.round((m.frames || 0) / 30);
