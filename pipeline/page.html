@@ -159,6 +159,7 @@
     <button class="ghost" id="save">Save to your phone</button>
     <div id="saveMsg" class="msg dim"></div>
     <div id="summary" class="msg dim"></div>
+    <button class="ghost hidden" id="redrawBtn">Draw it again (uses no GPU time)</button>
     <div id="shotsWrap" class="hidden" style="margin-top:14px">
       <h2>Shots</h2>
       <div class="scroll"><table id="shots"></table></div>
@@ -383,6 +384,7 @@ async function done(job, s) {
     if (cur !== job) return;                                 // another result was opened while this one was loading
     blob = blobs.video = got; $("result").src = urls.video = URL.createObjectURL(blob);
   }
+  show("redrawBtn", !!(m.no_video && m.mode === "hits" && m.swings)); $("redrawBtn").onclick = async () => { show("redrawBtn", false); t0 = 0; await fetch("api/redraw/" + job, { method:"POST", headers:H() }); watch(job); };
   show("which", !!m.study && !m.no_video); show("viewerTab", !!m.scenes); show("stepsTab", !!m.steps); show("compareTab", !!m.scenes); V3.n = m.scenes || 0; V3.k = 0; V3.cache = {}; show("viewer", false); show("compareBox", false); show("result", !m.no_video);
   $("which").querySelectorAll("button").forEach(o => o.classList.toggle("on", o.dataset.which === "video"));
   const secs = Math.round((m.frames || 0) / 30);
@@ -407,6 +409,7 @@ function followedText(m, secs) {
   let t = "Followed your player through " + m.followed_pieces + " of " + m.pieces + " parts of the " + secs + " s of video"
     + (m.followed_pieces < m.pieces ? " (not recognised in the other " + (m.pieces - m.followed_pieces) + ": any swing there was missed)" : "") + ". ";
   if (!m.swings) return t + "No swings were found." + used;
+  if (m.no_video) return t + n(m.swings, "swing") + " found, but the 3D model could not be drawn. That is a fault in Groundies, not in your video. Tap Draw it again: it reuses what was already worked out and uses no more GPU time." + used;
   const lost = m.swings - m.swing_hits;
   t += n(m.swings, "swing") + " found. " + (m.swing_hits ? "The ball was seen at the paddle in " + m.swing_hits + " of them: " + (m.swing_hits === 1 ? "that is the hit" : "those are the hits") + " in the video" : "The ball was not seen at the paddle in any of them") + ". Every swing that could be followed is in the video; ones without the ball are marked as swings and have no ball speed.";
   if (lost) t += " The other " + lost + " " + (lost === 1 ? "is" : "are") + " listed below as swings only: either no ball was hit (walking, picking a ball up), or the ball tracker lost the ball, which happens with loose balls on the court.";
