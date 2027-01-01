@@ -493,6 +493,55 @@ def _hits_progress(p, before, count, n, gpus):
     return f"Analysed {done} of {n} possible hits" + on, 25 + int(50 * done / max(1, n))
 
 
+def _score_of(d):
+    """The technique score and shot type to show in the history list, or nothing if there is no report."""
+    try:
+        rep = _coach(d)
+        return dict(score=rep["score"], shot=rep["shot"]) if rep else {}
+    except Exception:
+        return {}
+
+
+def _swing_list(d):
+    """Every hit of a finished job in the order of the video: dict(dir, k, event). dir is the clip's folder (holding
+    its shots.json, shot.npz and clip.mp4), k the hit's place among that clip's hits, event the hit as measured."""
+    import json, os
+    try:
+        wins = json.load(open(f"{d}/plan.json")).get("windows", [])
+    except Exception:
+        wins = []
+    dirs = [(f"{d}/{w['dir']}", int(w.get("f0", 0))) for w in wins if w.get("dir")] or [(d, 0)]
+    out = []
+    for wd, f0 in dirs:
+        try:
+            ev = [e for e in json.load(open(f"{wd}/shots.json")).get("events", []) if e.get("event") == "hit"]
+        except Exception:
+            continue
+        if not os.path.exists(f"{wd}/shot.npz"):
+            continue
+        out += [dict(dir=wd, k=k, at=f0 + int(e.get("frame", 0)), event=e) for k, e in enumerate(ev)]
+    return sorted(out, key=lambda r: r["at"])
+
+
+def _coach(d):
+    """The coach report for a finished job (coach.py), from what its clips measured. None when it has no hits."""
+    import json, sys
+    if CODE_DIR not in sys.path:
+        sys.path.insert(0, CODE_DIR)
+    import coach
+    try:
+        shot = json.load(open(f"{d}/params.json")).get("shot")
+    except Exception:
+        shot = None
+    sw = _swing_list(d)
+    if not sw:
+        return None
+    rep = coach.reports(dict(events=[r["event"] for r in sw]), shot)
+    for r, x in zip(rep["swings"], sw):
+        r["t"] = round(x["at"] / 30.0, 2)
+    return rep
+
+
 def _result_counts(d, p):
     """The numbers the result page states, counted from the job's merged shots.json and its plan p.
     hits: hits in the table (not clips: one clip can hold several). candidates: moments looked at (swings of a
@@ -559,7 +608,7 @@ def web():
     @api.post("/api/upload")
     async def upload(request: Request, start: float = 0.0, seconds: float = 8.0, slowmo: int = 0, mode: str = "hits",
                      who_x: float = -1.0, who_y: float = -1.0, who_t: float = 0.0, everyone: int = 0,
-                     name: str = "clip.mp4", x_access_code: str = Header(None)):
+                     shot: str = "", name: str = "clip.mp4", x_access_code: str = Header(None)):
         if not _check(x_access_code):
             raise HTTPException(401, "Wrong access code")
         if mode not in ("hits", "clip"):
@@ -585,7 +634,7 @@ def web():
         if n < 1000:
             raise HTTPException(400, "Empty upload")
         who = [who_x, who_y, max(0.0, who_t)] if 0 <= who_x <= 1 and 0 <= who_y <= 1 else None      # the player the user tapped: share of width, of height, seconds into the chosen stretch
-        json.dump(dict(start=start, seconds=seconds, slowmo=int(bool(slowmo)), mode=mode, input=f"input{ext}", name=name[:120], who=who, everyone=int(bool(everyone))),
+        json.dump(dict(start=start, seconds=seconds, slowmo=int(bool(slowmo)), mode=mode, input=f"input{ext}", name=name[:120], who=who, everyone=int(bool(everyone)), shot=shot if shot in ("serve", "forehand", "backhand", "soft", "volley", "overhead") else None),
                   open(f"{d}/params.json", "w"))
         _write_status(job, state="uploaded", step="Uploaded", mode=mode, pct=3, created=time.time(), mb=round(n / 1e6, 1),
                       name=name[:80], seconds=seconds)
@@ -740,10 +789,39 @@ def web():
                           summary=dict(mode="hits", frames=p["video_frames"],
                                        gpu_frames=p["gpu_frames"] + p.get("scout_frames", 0), gpu_seconds=st.get("gpu_seconds"), no_video=not has_video, study=has_study, steps=has_steps, scenes=len(scenes),
                                        draw_failed=sum(1 for w in hit_wins if not os.path.exists(f"{d}/{w['dir']}/breakdown.mp4")),
+                                       **_score_of(d),
                                        **_result_counts(d, p)))
             return "done"
         _background(job, work, (f"{_urls()[0]}/api/check",), 7200)
         return {"state": "finishing"}
+
+    @api.get("/api/coach/{job}")
+    def coach_report(job: str, x_access_code: str = Header(None)):
+        """Scores, coach's take and fixes for every swing of a finished job. Worked out from saved measurements: no GPU."""
+        need(job, x_access_code)
+        rep = _coach(f"{JOBS}/{job}")
+        if rep is None:
+            raise HTTPException(404, "No swings to coach in this video")
+        return JSONResponse(rep, headers={"Cache-Control": "no-store"})
+
+    @api.get("/api/phases/{job}/{n}")
+    def phases_video(job: str, n: int, x_access_code: str = Header(None)):
+        """The phase breakdown video for swing n: made on first ask (a few seconds, no GPU), then kept."""
+        need(job, x_access_code)
+        d = f"{JOBS}/{job}"; sw = _swing_list(d)
+        if not 0 <= n < len(sw):
+            raise HTTPException(404, "No such swing")
+        rep = _coach(d); out = f"{d}/phases_{n}_v{rep['version']}_{rep['shot'] or 'any'}.mp4"
+        if not os.path.exists(out):
+            import phases
+            tmp = f"/tmp/phases_{job}_{n}.mp4"
+            try:
+                phases.make(sw[n]["dir"], sw[n]["k"], rep["swings"][n], tmp)
+                import shutil
+                shutil.move(tmp, out); data.commit()
+            except Exception as e:
+                raise HTTPException(500, f"The breakdown video could not be made: {type(e).__name__}")
+        return FileResponse(out, media_type="video/mp4", filename="groundies-phase-breakdown.mp4")
 
     @api.post("/api/redraw/{job}")
     def redraw(job: str, x_access_code: str = Header(None)):
@@ -773,7 +851,7 @@ def web():
                 continue
             sm = st.get("summary") or {}
             out.append(dict(job=j, state=st.get("state"), mode=st.get("mode") or "clip", created=st.get("created"), name=st.get("name"),
-                            seconds=st.get("seconds") or round((sm.get("frames") or 0) / 30), hits=sm.get("hits"), players=sm.get("players"),
+                            seconds=st.get("seconds") or round((sm.get("frames") or 0) / 30), hits=sm.get("hits"), players=sm.get("players"), score=sm.get("score"), shot=sm.get("shot"),
                             has_video=st.get("state") == "done" and not sm.get("no_video"), quiet=round(time.time() - st.get("updated", 0))))
         out.sort(key=lambda r: -(r["created"] or 0))
         return JSONResponse(out[:60], headers={"Cache-Control": "no-store"})
