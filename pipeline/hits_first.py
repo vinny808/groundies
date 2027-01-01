@@ -347,6 +347,28 @@ VIEW_BREAK = 12     # frames: the player unseen for longer than this has left th
 CLIP_MIN = 24       # frames: a clip is not trimmed below this
 
 
+def view_runs(known):
+    """The unbroken stretches (first, last frame) a player was followed for; breaks up to VIEW_BREAK are bridged."""
+    known = np.asarray(known, int)
+    if not len(known):
+        return []
+    cuts = np.where(np.diff(known) > VIEW_BREAK)[0]
+    return list(zip(np.r_[known[0], known[cuts + 1]].tolist(), np.r_[known[cuts], known[-1]].tolist()))
+
+
+def by_view(known, swings):
+    """Swings grouped by the stretch of view they fall in, in order. A swing in no stretch is a group of its own."""
+    runs = view_runs(known); groups = []; last = None
+    for s in sorted(swings):
+        r = next((k for k, (a, b) in enumerate(runs) if a <= s <= b), None)
+        if r is not None and r == last:
+            groups[-1].append(s)
+        else:
+            groups.append([s])
+        last = r
+    return groups
+
+
 def in_view(known, f0, f1, swings):
     """Trim a clip [f0, f1] to the stretch the player was in the picture for. known: sorted frames where the player
     was followed. The stretch is the unbroken run (breaks up to VIEW_BREAK) that holds the clip's swings. A clip is
@@ -354,8 +376,7 @@ def in_view(known, f0, f1, swings):
     known = np.asarray(known, int)
     if not len(known):
         return f0, f1
-    cuts = np.where(np.diff(known) > VIEW_BREAK)[0]; starts = np.r_[known[0], known[cuts + 1]]; ends = np.r_[known[cuts], known[-1]]
-    for a, b in zip(starts, ends):
+    for a, b in view_runs(known):
         if all(a <= s <= b for s in swings):
             g0, g1 = max(f0, int(a)), min(f1, int(b))
             return (g0, g1) if g1 - g0 + 1 >= CLIP_MIN else (f0, f1)
@@ -410,7 +431,7 @@ def swing_plan(job, video, fps_real=30.0, progress=lambda msg: None):
         lead = [int(np.nanargmax(np.nan_to_num(sp[max(0, f - 2):f + 3], nan=-1.0).max(0))) for f in sw]      # which wrist led each swing
         hand = int(round(np.mean(lead))) if lead else 0
         known = np.where(np.isfinite(wr[:, hand, 0]))[0]
-        for w in swing_clips(sw, T):
+        for w in [w for grp in by_view(known, sw) for w in swing_clips(grp, T)]:      # a clip never spans a stretch the player was out of the picture for
             w["f0"], w["f1"] = in_view(known, w["f0"], w["f1"], w["hits"])
             f = w["hits"][0]; g = known[np.argmin(np.abs(known - f))]; hw = lead[sw.index(f)]
             w["focus"] = [int(f - w["f0"]), float(wr[g, hw, 0]), float(wr[g, hw, 1])]      # the swinging hand: the GPU step follows whoever is there
@@ -421,6 +442,10 @@ def swing_plan(job, video, fps_real=30.0, progress=lambda msg: None):
         if name:
             per[name] = len(sw)
     wins.sort(key=lambda w: w["f0"]); swings = sorted(swings)
+    if len(sels) == 1:                                 # one player's clips never share a frame, so no hit is found twice
+        for a, b in zip(wins, wins[1:]):
+            if b["f0"] <= a["f1"]:
+                cut = max(a["hits"][-1] + 4, min(a["f1"], b["hits"][0] - 10)); a["f1"] = cut; b["f0"] = max(b["f0"], cut + 1)
     if not wins and followed:
         # No swing stood out. Still analyse the clip so the page is not blank: the whole stretch if it is short,
         # otherwise a window around the fastest wrist reading.

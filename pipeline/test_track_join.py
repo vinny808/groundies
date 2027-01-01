@@ -60,6 +60,19 @@ class InView(unittest.TestCase):
         self.assertEqual(HF.in_view([], 3, 9, [5]), (3, 9))
 
 
+class ByView(unittest.TestCase):
+    def test_swings_either_side_of_an_absence_go_in_separate_groups(self):
+        known = np.r_[np.arange(90, 156, 2), np.arange(196, 300, 2)]
+        self.assertEqual(HF.by_view(known, [150, 210, 256, 298]), [[150], [210, 256, 298]])
+        wins = [w for g in HF.by_view(known, [150, 210, 256, 298]) for w in HF.swing_clips(g, 534)]
+        self.assertEqual([w["hits"] for w in wins], [[150], [210, 256, 298]])
+        self.assertEqual(HF.in_view(known, wins[0]["f0"], wins[0]["f1"], wins[0]["hits"])[1], 154)
+
+    def test_all_in_view_is_one_group_and_no_view_record_is_one_each(self):
+        self.assertEqual(HF.by_view(np.arange(0, 400), [50, 120, 300]), [[50, 120, 300]])
+        self.assertEqual(HF.by_view([], [50, 120]), [[50], [120]])
+
+
 class NotAHit(unittest.TestCase):
     def test_a_dot_that_never_leaves_the_player_is_on_the_player(self):
         T = 40; box = np.tile([100.0, 100, 300, 500], (T, 1)); ball = np.full((T, 2), np.nan); ball[12:30] = [200, 300]
