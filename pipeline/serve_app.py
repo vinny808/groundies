@@ -750,7 +750,10 @@ def web():
         """Draw a finished job again from what the GPU step saved, when its drawing failed. Uses no GPU time."""
         need(job, x_access_code)
         st = _read_status(job)
-        if st.get("state") == "done" and __import__("hits_first").redrawable(f"{JOBS}/{job}", st.get("summary") or {}):
+        if CODE_DIR not in sys.path:
+            sys.path.insert(0, CODE_DIR)
+        import hits_first as HFr
+        if st.get("state") == "done" and HFr.redrawable(f"{JOBS}/{job}", st.get("summary") or {}):
             _write_status(job, state="gpu_done", step="Drawing again", pct=76)
             return finish(job, x_access_code)
         return {"state": st.get("state")}
