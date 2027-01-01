@@ -471,7 +471,8 @@ def swing_plan(job, video, fps_real=30.0, progress=lambda msg: None):
             shutil.rmtree(f"{job}/{x}", ignore_errors=True)
     for k, w in enumerate(wins):
         d = f"{job}/w{k:02d}"; os.makedirs(d, exist_ok=True); w["dir"] = f"w{k:02d}"
-        json.dump([int(x - w["f0"]) for x in w["hits"]], open(f"{d}/hints.json", "w")); open(f"{d}/scouted", "w").write("1")
+        last = max(0, w["f1"] - w["f0"] - 2)            # a swing's fastest moment can fall just past a clip trimmed to the player's time in view
+        json.dump([int(min(max(x - w["f0"], 0), last)) for x in w["hits"]], open(f"{d}/hints.json", "w")); open(f"{d}/scouted", "w").write("1")
         if w.get("unconfirmed"):
             open(f"{d}/unconfirmed", "w").write("1")
     _cut_many(video, [(w["f0"], w["f1"], f"{job}/{w['dir']}/clip.mp4", 1) for w in wins])       # every GPU of the job waits for this: one reading of the video, not one per clip
