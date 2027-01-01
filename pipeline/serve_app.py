@@ -494,6 +494,7 @@ def _hits_progress(p, before, count, n, gpus):
 
 
 _OLD_SCORES = {}
+_OLD_BUSY = []
 
 
 def _score_of(d):
@@ -845,7 +846,7 @@ def web():
         if not _check(x_access_code):
             raise HTTPException(401, "Wrong access code")
         _reload()
-        out = []
+        out = []; todo = []
         for j in os.listdir(JOBS) if os.path.isdir(JOBS) else []:
             if not _job_ok(j):
                 continue
@@ -855,12 +856,23 @@ def web():
             sm = st.get("summary") or {}
             if st.get("state") == "done" and "score" not in sm:      # analysed before there was a coach: scored now from what was saved, once per container
                 if j not in _OLD_SCORES:
-                    _OLD_SCORES[j] = _score_of(f"{JOBS}/{j}")
-                sm = dict(sm, **_OLD_SCORES[j])
+                    todo.append(j)
+                sm = dict(sm, **_OLD_SCORES.get(j, {}))
             out.append(dict(job=j, state=st.get("state"), mode=st.get("mode") or "clip", created=st.get("created"), name=st.get("name"),
                             seconds=st.get("seconds") or round((sm.get("frames") or 0) / 30), hits=sm.get("hits"), players=sm.get("players"), score=sm.get("score"), shot=sm.get("shot"),
                             has_video=st.get("state") == "done" and not sm.get("no_video"), quiet=round(time.time() - st.get("updated", 0))))
         out.sort(key=lambda r: -(r["created"] or 0))
+        if todo and not _OLD_BUSY:                       # reading every old job's measurements takes tens of seconds: done behind the list, shown on its next load
+            import threading
+            _OLD_BUSY.append(1)
+
+            def fill():
+                try:
+                    for j in todo:
+                        _OLD_SCORES[j] = _score_of(f"{JOBS}/{j}")
+                finally:
+                    _OLD_BUSY.clear()
+            threading.Thread(target=fill, daemon=True).start()
         return JSONResponse(out[:60], headers={"Cache-Control": "no-store"})
 
     @api.post("/api/delete/{job}")
